@@ -27,22 +27,22 @@ sleeps on it.
 - [x] macOS: the public CI (.github/workflows/test.yml) runs every test on Linux, macOS and Windows: green (06/12, run 47647893088).
 
 ## 2. Move the remaining projects (one commit each, its own proof: a real build + its guards)
-- [ ] arch-config coquille. MEASURED 06/12 (read compiler.ps1, compiler.sh): moving it as first written
-      would LOSE a guard. cargo runs inside WSL while the floors that matter are the Windows host's (R:
-      free, RAM, commit) and the room is made by host-side steps (VM idle-stop, WSL cache drop). forge run
-      inside WSL reads WSL's memory only; forge run on Windows cannot run cargo. Design to build, in order:
-      (a) a `runner` key: forge launches this command instead of cargo (here: wsl ... sh outils/compiler.sh),
-      keeping its Windows floors, lock, budget and eviction; (b) lock handed down: the WSL /usr/bin/cargo
-      wrapper takes the SAME kernel mutex, so forge must pass "held by my parent" (env) or it deadlocks;
-      (c) a `make-room` key: commands forge runs before cutting (vm-idle-stop.sh short, drop caches),
-      replacing compiler.ps1's watcher job. compiler.sh stays the inner door (zone, mold, coverage, in-zone
-      eviction, ceiling), identical on the native OS, which has no host and never calls forge. Then guards
-      12, 23, 64, 78, 84, 88, 99 re-read and rewritten to judge forge; each seen red.
+- [x] arch-config coquille (06/12): forge gained `runner`, `make-room` and the lock handed down
+      (FORGE_LOCK_HELD, carried by WSLENV; WSL's cargo wrapper believes it only while the mutex is really
+      held). forge.conf at the repository root runs `wsl ... sh outils/compiler.sh` (compiler.sh stays the
+      inner door, identical on the native OS); compiler.ps1 only relays. Guards 64 and 99 rewritten to judge
+      forge.conf, every sabotage seen red; 12, 23, 78, 84, 88 judge compiler.sh and stay green. Proof:
+      build --tests 4 s, test 32 binaries 7 s, the bench path from WSL 3.7 s, verifier.sh 112 green.
+      Measured first: killing wsl.exe ends the whole Linux tree, so no extra stop command is needed.
 - [x] nekora (06/12, 830d001): compiler-en-ram.ps1 builds through forge (FORGE_<KEY> per program from
       chantiers.json) and keeps only the delivery (weight, idle memory, voice); its D: copies migrated.
       Guard les_plafonds_de_chantier_ne_montent_pas kept.
-- [ ] Unify the exit codes of the coquille (6 refused at floors, 7 cut, 8 mold, 9 zone, 10 coverage) with
-      forge's table, its callers updated in the same commit.
+- [x] Unify the exit codes of the coquille (06/12, by the move): refused 4, ceiling 5, budget 6, cut 7 are
+      forge's table (compiler.sh's own zone ceiling was already 5); 8 mold, 9 zone, 10 counters stay its
+      own, no clash. Callers (the bench) only test non-zero.
+- [ ] The lock holder and the WSL cargo wrapper are versioned nowhere: ~/bin/tenir-verrou-compilation.ps1
+      and /usr/local/sbin/verrou-cargo (which writes /usr/bin/cargo) live only on this machine. Move them
+      into arch-config (installed by its installer), the WSL side refusing to build when absent.
 
 ## 3. Guards (fail-closed, seen red on a sabotage)
 - [ ] A cargo build outside forge refused (Rust hook beside pretool-watch-guard in ctxroute-policies,

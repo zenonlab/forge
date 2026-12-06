@@ -80,6 +80,20 @@ pub fn cache_leaves_out(relative: &str) -> bool {
     relative.split(['/', '\\']).any(|c| c == "incremental") || relative == STAMP || relative == CACHE_MARK
 }
 
+/// One watch turn with a floor still crossed after eviction gave nothing: `make-room` ran (`ran`, any of
+/// its commands) and the floor is `cleared` or not. Returns (cut now, grace used from now on).
+/// WARNING: memory given back is handed over in the SECONDS that follow (a stopped VM's pages reach the host
+/// once the guest drops and compacts them: measured 06/12/2026), so the FIRST turn that made room never
+/// cuts; a later turn whose room did not clear the floor cuts. No make-room = cut at once (as before).
+pub fn cut_after_room(ran: bool, cleared: bool, grace_used: bool) -> (bool, bool) {
+    match (ran, cleared) {
+        (_, true) => (false, grace_used),
+        (false, false) => (true, grace_used),
+        (true, false) if !grace_used => (false, true),
+        (true, false) => (true, true),
+    }
+}
+
 /// File written in a build directory after each build: its mtime is "last built" for eviction.
 pub const STAMP: &str = ".forge-last";
 /// File of the library cache holding the fingerprint it was written under.
@@ -111,6 +125,15 @@ mod tests {
         assert_ne!(fingerprint(&[b"ab", b"c"]), fingerprint(&[b"a", b"bc"]));
         assert_ne!(fingerprint(&[b"x"]), fingerprint(&[b"y"]));
         assert_eq!(fingerprint(&[b"x"]), fingerprint(&[b"x"]));
+    }
+
+    #[test]
+    fn making_room_grants_one_turn_of_grace_then_cuts() {
+        assert_eq!(cut_after_room(false, false, false), (true, false), "nothing to make room with: cut");
+        assert_eq!(cut_after_room(true, true, false), (false, false), "room made and floor cleared: go on, grace kept");
+        assert_eq!(cut_after_room(true, false, false), (false, true), "first room not enough yet: one turn of grace");
+        assert_eq!(cut_after_room(true, false, true), (true, true), "grace already used: cut");
+        assert_eq!(cut_after_room(false, true, true), (false, true));
     }
 
     #[test]

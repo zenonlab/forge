@@ -88,6 +88,27 @@ pub fn start(program: &str, args: &[String], dir: &Path, env: &[(&str, String)])
     c.spawn().map_err(|e| format!("REFUSED: cannot start {program} in {} ({e})", dir.display()))
 }
 
+/// Environment handing `var=value` to the child and, on Windows, ACROSS WSL: WSLENV lists the variables
+/// WSL carries from Windows to Linux processes and back (Microsoft, "Share environment variables between
+/// Windows and WSL"; a bare name = carried as it is, both ways). Without it a Linux child never sees `var`.
+pub fn hand_down(var: &'static str, value: &str) -> Vec<(&'static str, String)> {
+    let mut v = vec![(var, value.to_string())];
+    #[cfg(windows)]
+    {
+        let cur = std::env::var("WSLENV").unwrap_or_default();
+        if !cur.split(':').any(|e| e.split('/').next() == Some(var)) {
+            v.push(("WSLENV", if cur.is_empty() { var.to_string() } else { format!("{cur}:{var}") }));
+        }
+    }
+    v
+}
+
+/// Runs one command to its end in `dir` (stdio inherited), its exit code or why it could not start.
+pub fn run(words: &[String], dir: &Path) -> Result<i32, String> {
+    let (program, args) = words.split_first().ok_or("empty command")?;
+    Command::new(program).args(args).current_dir(dir).stdin(Stdio::null()).status().map(|s| s.code().unwrap_or(1)).map_err(|e| format!("cannot start {program} ({e})"))
+}
+
 /// Stops the child's whole tree, and only it.
 /// `pid` is the child `start` returned (its process group on Unix: the whole group goes).
 pub fn stop_tree(pid: u32) {

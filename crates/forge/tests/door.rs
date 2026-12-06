@@ -19,7 +19,7 @@ fn scratch(tag: &str) -> PathBuf {
 
 fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
     let text = format!(
-        "name door\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\n",
+        "name door\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\nrunner none\nmake-room none\n",
         target.display(),
         dir.join("tmp").display()
     );
@@ -121,6 +121,41 @@ fn a_missing_key_without_a_machine_file_names_the_machine_file() {
     let o = forge(&d, &["build"], &[]);
     assert_eq!(o.status.code(), Some(4), "{}", said(&o));
     assert!(said(&o).contains("no machine file: write") && said(&o).contains("no-machine-file"), "{}", said(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A command that prints one environment variable followed by the name given as forge's argument.
+fn print_env_runner() -> &'static str {
+    if cfg!(windows) { "runner cmd /c set" } else { "runner printenv" }
+}
+
+#[test]
+fn the_runner_replaces_cargo_and_is_told_the_lock_is_held() {
+    let d = scratch("runner");
+    let lock = lock_name("runner");
+    conf(&d, &d.join("target"), &lock, print_env_runner());
+    let o = forge(&d, &["FORGE_LOCK_HELD"], &[]);
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(o.status.code(), Some(0), "{}{out}", said(&o));
+    assert!(out.contains(&lock), "the runner must see the lock its parent holds: {out}");
+    if cfg!(windows) {
+        let o = forge(&d, &["WSLENV"], &[]);
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(out.split(['=', ':', '\r', '\n']).any(|e| e == "FORGE_LOCK_HELD"), "WSLENV must carry it across WSL: {out}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn make_room_runs_before_a_floor_refusal_and_is_named() {
+    let d = scratch("room");
+    let made = d.join("made");
+    let mkdir = if cfg!(windows) { format!("cmd /c mkdir {}", made.display()) } else { format!("mkdir {}", made.display()) };
+    conf(&d, &d.join("target"), &lock_name("room"), &format!("floor-disk-mb 999999999999\nmake-room {mkdir}"));
+    let o = forge(&d, &["build"], &[]);
+    assert_eq!(o.status.code(), Some(4), "{}", said(&o));
+    assert!(made.is_dir(), "make-room never ran: {}", said(&o));
+    assert!(said(&o).contains("make-room: ") && said(&o).contains("make-room did not clear it"), "{}", said(&o));
     let _ = std::fs::remove_dir_all(&d);
 }
 

@@ -35,14 +35,23 @@ scripts forge replaced: their callers kept working unchanged.
 | `ceiling-mb` | size ceiling of the build directory without `incremental`, or `none` |
 | `cache` | library cache folder (survives the RAM disk), or `none` |
 | `evict-root` | folder of every project's build directory, or `none` (never evict) |
+| `runner` | command started INSTEAD of cargo, the cargo arguments appended (words split on spaces), or `none` |
+| `make-room` | commands that give memory back, `;` between them, tried in order under a floor, or `none` |
+
+`runner` is for a build that runs elsewhere (a WSL distribution, a container) while the floors that
+matter are this machine's: forge keeps the lock, floors, budget and eviction here. Every child sees
+`FORGE_LOCK_HELD=<lock>` (carried across WSL by `WSLENV` on Windows): a wrapper that takes the same lock
+must not take it again, or it waits for itself.
 
 ## Memory: one machine, one RAM disk, many projects
 - One build at a time on the machine: the lock is the kernel's, released if forge dies. On Windows it is
   the same mutex Nekora and the coquille's WSL cargo wrapper take: no two builds share the RAM disk.
 - Floors are checked before cargo starts and every second while it runs. Under a floor forge first gives
   room back by evicting IDLE projects' build directories, least recently built first (the `.forge-last`
-  stamp), never its own, never `tmp`; a turn that evicted something never cuts. Only when nothing is left
-  to give does it refuse (before start, 4) or stop ITS OWN cargo tree (7).
+  stamp), never its own, never `tmp`; a turn that evicted something never cuts. Then it runs `make-room`,
+  measuring after each command; the first turn that made room never cuts (memory given back arrives in
+  the next seconds). Only when nothing is left to give does it refuse (before start, 4) or stop ITS OWN
+  cargo tree (7).
 - Eviction is on demand, never by a clock: an idle project costs nothing until someone needs the room.
 - The library cache is restored only into an empty build directory and rewritten only when its
   fingerprint (Cargo.lock, every manifest, `.cargo/config.toml`, `rustc -vV`, RUSTFLAGS) changes, without

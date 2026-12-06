@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 /// Every key forge reads, in the order a project file is written.
-pub const KEYS: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "ceiling-mb", "cache", "evict-root"];
+pub const KEYS: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "ceiling-mb", "cache", "evict-root", "runner", "make-room"];
 
 /// A project's settings, read whole before anything runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +38,22 @@ pub struct Settings {
     pub cache: Option<String>,
     /// Folder holding the build directories of every project: idle ones may be evicted. `None` = never.
     pub evict_root: Option<String>,
+    /// The command forge starts INSTEAD of `cargo`, the cargo arguments appended (words split on spaces, no
+    /// quoting). `None` = cargo. For a build that runs elsewhere (a WSL distribution, a container) while
+    /// the floors that matter are this machine's: forge keeps the lock, floors, budget and eviction here.
+    pub runner: Option<Vec<String>>,
+    /// Commands that give memory back, tried in order when a floor is crossed and nothing idle is left to
+    /// evict (`;` between commands, words split on spaces). Empty = none. forge measures again after each.
+    pub make_room: Vec<Vec<String>>,
+}
+
+/// Words of one command; an empty command is refused by name.
+fn words(key: &str, v: &str) -> Result<Vec<String>, String> {
+    let w: Vec<String> = v.split_whitespace().map(String::from).collect();
+    if w.is_empty() {
+        return Err(format!("REFUSED: forge.conf: \"{key}\" holds an empty command"));
+    }
+    Ok(w)
 }
 
 fn env_key(k: &str) -> String {
@@ -102,6 +118,11 @@ pub fn parse(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<String>)
         ceiling_mb,
         cache: opt("cache")?,
         evict_root: opt("evict-root")?,
+        runner: opt("runner")?.map(|v| words("runner", &v)).transpose()?,
+        make_room: match opt("make-room")? {
+            None => Vec::new(),
+            Some(v) => v.split(';').map(|c| words("make-room", c)).collect::<Result<_, _>>()?,
+        },
     })
 }
 
@@ -109,7 +130,18 @@ pub fn parse(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<String>)
 mod tests {
     use super::*;
 
-    const FULL: &str = "name p\nworkdir .\ntarget R:\\cargo-target\\p # build\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\n";
+    const FULL: &str = "name p\nworkdir .\ntarget R:\\cargo-target\\p # build\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nrunner none\nmake-room none\n";
+
+    #[test]
+    fn runner_and_make_room_split_into_commands_and_words() {
+        let s = parse(FULL, "", &no_env).unwrap();
+        assert_eq!((s.runner, s.make_room.len()), (None, 0));
+        let t = FULL.replace("runner none", "runner wsl -d arch  -- sh x.sh").replace("make-room none", "make-room a b ; c");
+        let s = parse(&t, "", &no_env).unwrap();
+        assert_eq!(s.runner.unwrap(), ["wsl", "-d", "arch", "--", "sh", "x.sh"]);
+        assert_eq!(s.make_room, vec![vec!["a".to_string(), "b".into()], vec!["c".into()]]);
+        assert!(parse(&FULL.replace("make-room none", "make-room a ; ; b"), "", &no_env).unwrap_err().contains("empty command"));
+    }
 
     fn no_env(_: &str) -> Option<String> {
         None
@@ -140,7 +172,7 @@ mod tests {
 
     #[test]
     fn the_machine_file_places_every_project_and_the_project_wins() {
-        let machine = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nbudget-s 40\n";
+        let machine = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nbudget-s 40\nrunner none\nmake-room none\n";
         let s = parse("name abc\nworkdir rs\nbudget-s 90\n", machine, &no_env).unwrap();
         assert_eq!((s.target.as_str(), s.workdir.as_str(), s.budget_s), ("R:\\cargo-target\\abc", "rs", 90));
         assert!(parse("name a/b\nworkdir .\n", machine, &no_env).unwrap_err().contains("names a folder"));

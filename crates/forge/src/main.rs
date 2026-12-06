@@ -19,6 +19,8 @@ const WATCH_EVERY: Duration = Duration::from_secs(1);
 const NEVER_EVICTED: &[&str] = &["tmp"];
 /// The machine file's name beside the forge executable.
 const MACHINE_FILE: &str = "forge-machine.conf";
+/// Variable naming the lock forge holds for its child (`hand_down`): its value is the lock's name.
+const LOCK_HELD: &str = "FORGE_LOCK_HELD";
 /// Journal size cap: past it, the older half is dropped.
 const JOURNAL_MAX: u64 = 256 * 1024;
 
@@ -92,6 +94,25 @@ fn evict_until_clear(s: &Settings, target: &Path) -> Vec<String> {
         }
     }
     done
+}
+
+/// `make-room` commands in order, measuring after each: (any ran, floors clear at the end).
+fn make_room(s: &Settings, work: &Path, target: &Path) -> (bool, bool) {
+    let f = floors(s);
+    let mut ran = false;
+    for cmd in &s.make_room {
+        if forge_decide::crossed(forge_os::reading(target), f).is_none() {
+            break;
+        }
+        ran = true;
+        let m = match forge_os::run(cmd, work) {
+            Ok(c) => format!("make-room: {} => {c}", cmd.join(" ")),
+            Err(e) => format!("make-room: {} => {e}", cmd.join(" ")),
+        };
+        say(&m);
+        journal(s, &m);
+    }
+    (ran, forge_decide::crossed(forge_os::reading(target), f).is_none())
 }
 
 fn cache_fingerprint(work: &Path) -> String {
@@ -193,8 +214,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             say(&l);
             journal(s, &l);
         }
+        make_room(s, &work, &target);
         if let Some(c) = forge_decide::crossed(forge_os::reading(&target), f) {
-            say(&format!("REFUSED: {c}, nothing idle left to evict"));
+            say(&format!("REFUSED: {c}, nothing idle left to evict{}", if s.make_room.is_empty() { "" } else { " and make-room did not clear it" }));
             journal(s, &format!("refused: {c}"));
             return REFUSED;
         }
@@ -213,9 +235,17 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         }
     }
     let tmp = temp.to_string_lossy().into_owned();
-    let env = [("TEMP", tmp.clone()), ("TMP", tmp.clone()), ("TMPDIR", tmp), ("CARGO_TARGET_DIR", target.to_string_lossy().into_owned())];
+    let mut env = vec![("TEMP", tmp.clone()), ("TMP", tmp.clone()), ("TMPDIR", tmp), ("CARGO_TARGET_DIR", target.to_string_lossy().into_owned())];
+    // ⚠️ The lock is HANDED DOWN: a child that would take the same lock (WSL's cargo wrapper takes this very
+    // kernel mutex) MUST see that its parent holds it, or it waits for itself forever. The claim is true
+    // exactly as long as this child lives (forge releases the lock after it ends).
+    env.extend(forge_os::hand_down(LOCK_HELD, &s.lock));
+    let (program, args): (&str, Vec<String>) = match &s.runner {
+        Some(r) => (r[0].as_str(), r[1..].iter().chain(cargo_args).cloned().collect()),
+        None => ("cargo", cargo_args.to_vec()),
+    };
     let started = Instant::now();
-    let mut child = match forge_os::start("cargo", cargo_args, &work, &env) {
+    let mut child = match forge_os::start(program, &args, &work, &env) {
         Ok(c) => c,
         Err(e) => {
             say(&e);
@@ -230,6 +260,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         let _ = tx.send(child.wait().map(|st| st.code().unwrap_or(1)).unwrap_or(1));
     });
     let budget = Duration::from_secs(s.budget_s);
+    let mut grace_used = false;
     let stop = |m: String, code: i32| {
         forge_os::stop_tree(pid);
         let _ = rx.recv_timeout(Duration::from_secs(5));
@@ -254,8 +285,12 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 say(l);
                 journal(s, l);
             }
-            if given.is_empty() {
-                if let Some(c) = forge_decide::crossed(forge_os::reading(&target), f) {
+            if given.is_empty() && forge_decide::crossed(forge_os::reading(&target), f).is_some() {
+                let (ran, cleared) = make_room(s, &work, &target);
+                let (cut, g) = forge_decide::cut_after_room(ran, cleared, grace_used);
+                grace_used = g;
+                if cut {
+                    let c = forge_decide::crossed(forge_os::reading(&target), f).unwrap_or_else(|| "a floor".into());
                     return stop(format!("CUT: {c}; cargo's own process tree was stopped"), CUT);
                 }
             }

@@ -5,7 +5,7 @@ changing its clause in the same commit.
 
 - F1. Settings are read whole before anything runs: machine file, then the project's `forge.conf` winning
   on a repeated key, then `FORGE_<KEY>`; `{name}` substituted. Missing, unknown, repeated or malformed =
-  refused (4). Tests: `forge-config` (4 tests), `door::an_unknown_key_is_refused_with_4`.
+  refused (4). Tests: `forge-config` (5 tests), `door::an_unknown_key_is_refused_with_4`.
 - F2. One build at a time on the machine: the lock is taken without waiting; held = "REFUSED: another
   RAM-disk build holds <lock>", 4, before cargo starts. A Windows mutex abandoned by a dead holder is
   taken. Test: `door::a_held_lock_refuses_with_4_before_cargo_starts`.
@@ -30,3 +30,10 @@ changing its clause in the same commit.
   cache-exclusion tests; the restore/rewrite path is known, not proven by a test yet (BACKLOG).
 - F10. After each build the `.forge-last` stamp is written (eviction age) and one journal line is
   appended beside the build directories, the journal halved past 256 KiB.
+- F11. `runner` replaces cargo (cargo arguments appended); every child sees `FORGE_LOCK_HELD=<lock>`, and
+  on Windows `WSLENV` carries it across WSL. Test: `door::the_runner_replaces_cargo_and_is_told_the_lock_is_held`.
+- F12. Under a floor, after eviction gave nothing: `make-room` commands in order, measured after each;
+  before start, still crossed = refused (4) naming make-room; during the build the first turn that made
+  room never cuts, a later one that did not clear the floor cuts (7). Tests:
+  `door::make_room_runs_before_a_floor_refusal_and_is_named`,
+  `forge-decide::making_room_grants_one_turn_of_grace_then_cuts`.
