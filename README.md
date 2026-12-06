@@ -57,6 +57,7 @@ scripts forge replaced: their callers kept working unchanged.
 
 ## Install
     cargo install --git https://github.com/zenonlab/forge forge stack
+    cargo install --git https://github.com/zenonlab/assay assay      (the gates `stack` runs)
 Then write `forge-machine.conf` beside the forge executable (keys below) for this machine.
 
 ## stack: what every Rust project carries
