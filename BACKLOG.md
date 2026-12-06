@@ -60,6 +60,9 @@ sleeps on it.
       VM restarted, so every project built alone again on 1 GB a job).
 - [x] The coquille on the 2 GB VM, declared: its build zone (3.2 GB measured) cannot live in that RAM, and a
       zone on a disk is refused by name (operator: builds never on an SSD; compiler.sh code 9 in 48 ms).
+      Measured 06/12 evening with zram (zstd, 3.7x on the build zone, disk swap off): desktop on, the kernel
+      killed the build alone at the Slint UI crate (one rustc 700 MB, oom_score_adj 1000, desktop untouched);
+      desktop off, killed again at a 2.4 GB zone (zram full). 2 GB cannot build the coquille without a disk.
 - [ ] Watch faster than once a second on Linux: a PSI trigger (kernel Documentation/accounting/psi.rst,
       poll() on /proc/pressure/memory wakes on a stall threshold) instead of the 1 s turn.
 - [ ] A build that gave way is admitted again at once, often while the eater still holds the memory: it
