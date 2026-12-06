@@ -5,7 +5,7 @@ changing its clause in the same commit.
 
 - F1. Settings are read whole before anything runs: machine file, then the project's `forge.conf` winning
   on a repeated key, then `FORGE_<KEY>`; `{name}` substituted. Missing, unknown, repeated or malformed =
-  refused (4). Tests: `forge-config` (5 tests), `door::an_unknown_key_is_refused_with_4`.
+  refused (4). Tests: `forge-config` (6 tests), `door::an_unknown_key_is_refused_with_4`.
 - F2. One build at a time on the machine: the lock is taken without waiting; held = "REFUSED: another
   RAM-disk build holds <lock>", 4, before cargo starts. A Windows mutex abandoned by a dead holder is
   taken. Test: `door::a_held_lock_refuses_with_4_before_cargo_starts`.
@@ -37,3 +37,10 @@ changing its clause in the same commit.
   room never cuts, a later one that did not clear the floor cuts (7). Tests:
   `door::make_room_runs_before_a_floor_refusal_and_is_named`,
   `forge-decide::making_room_grants_one_turn_of_grace_then_cuts`.
+- F13. `forge --hold-lock` reads only the machine file's `lock` (`FORGE_LOCK` wins), waits for the lock
+  (the kernel wakes it, no polling), prints `HELD`, holds until stdin closes. A `FORGE_LOCK_HELD` naming
+  this lock is believed only while the lock is held (`HELD (by forge)`); a stale one takes the lock.
+  On Unix the lock file is opened for reading when it exists, so every user shares it. Tests:
+  `door::hold_lock_holds_until_stdin_closes_and_believes_a_claim_only_while_held`,
+  `forge-config::the_machine_lock_is_read_alone_and_the_environment_wins`; the cargo wrapper on native
+  Linux: CI job `cargo-lock` (tools/cargo-lock-test.sh, also run under WSL).

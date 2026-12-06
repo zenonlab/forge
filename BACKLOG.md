@@ -40,9 +40,13 @@ sleeps on it.
 - [x] Unify the exit codes of the coquille (06/12, by the move): refused 4, ceiling 5, budget 6, cut 7 are
       forge's table (compiler.sh's own zone ceiling was already 5); 8 mold, 9 zone, 10 counters stay its
       own, no clash. Callers (the bench) only test non-zero.
-- [ ] The lock holder and the WSL cargo wrapper are versioned nowhere: ~/bin/tenir-verrou-compilation.ps1
-      and /usr/local/sbin/verrou-cargo (which writes /usr/bin/cargo) live only on this machine. Move them
-      into arch-config (installed by its installer), the WSL side refusing to build when absent.
+- [x] Lock holder and cargo wrapper versioned (06/12): `forge --hold-lock` (F13) replaces the PowerShell
+      holder; tools/cargo-lock.sh (Linux and WSL, one script) replaces the unversioned installer. MEASURED
+      first: the old design held the Windows lock through a coprocess whose pipe bash closes on exec, so the
+      lock was FREE while cargo ran; named pipes opened as files survive exec (proof: held while cargo runs,
+      freed 86 ms after kill -9, shared root/user; red when the pipe is closed early). Time per wrapped cargo:
+      240 ms (PowerShell holder) -> 108 ms -> 44 ms (forge's place measured at install, not searched on the
+      Windows PATH each call: 70 ms). CI job `cargo-lock` proves it on native Linux.
 
 ## 3. Guards (fail-closed, seen red on a sabotage)
 - [ ] A cargo build outside forge refused (Rust hook beside pretool-watch-guard in ctxroute-policies,

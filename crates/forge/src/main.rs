@@ -4,6 +4,7 @@
 //!   forge build --release -q -p x      any cargo command, arguments passed as they are
 //!   forge --status                     the project's settings, what the machine has left, idle projects
 //!   forge --print-target               the build directory alone (scripts run what they built from it)
+//!   forge --hold-lock                  holds the machine lock until stdin closes (a build forge does not start)
 //! Exit codes: cargo's own; 4 refused; 5 over the size ceiling; 6 over budget; 7 cut under a floor.
 //! This file only assembles: decisions in forge-decide, OS knowledge in forge-os, settings in forge-config.
 #![forbid(unsafe_code)]
@@ -32,6 +33,56 @@ fn find_conf(start: &Path) -> Option<PathBuf> {
     start.ancestors().map(|d| d.join("forge.conf")).find(|p| p.is_file())
 }
 
+/// The machine file's text, or `(empty, Some(where it was looked for))` when absent.
+fn machine_file() -> Result<(String, Option<String>), String> {
+    let machine_path = std::env::var_os("FORGE_MACHINE_CONF").map(PathBuf::from).or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(MACHINE_FILE))));
+    Ok(match &machine_path {
+        Some(p) if p.is_file() => (std::fs::read_to_string(p).map_err(|e| format!("REFUSED: {} unreadable ({e})", p.display()))?, None),
+        p => (String::new(), Some(p.as_ref().map_or_else(|| MACHINE_FILE.to_string(), |p| p.display().to_string()))),
+    })
+}
+
+/// `forge --hold-lock`: takes the machine lock (waiting for it), prints `HELD`, keeps it until its standard
+/// input closes, then releases it. For a build forge does not start itself: WSL's cargo wrapper
+/// (tools/wsl-cargo-lock.sh) runs it as a coprocess, so the lock dies with the wrapper, even killed.
+/// ⚠️ LOCK HANDED DOWN: when FORGE_LOCK_HELD names this lock, a forge up the tree holds it for this build;
+/// waiting would DEADLOCK on our own parent. The claim is believed only while the lock is really held: a
+/// free lock means a stale claim, and it is taken as usual. Prints `HELD (by forge)` then.
+fn hold_lock() -> i32 {
+    let (machine, absent) = match machine_file() {
+        Ok(m) => m,
+        Err(e) => {
+            say(&e);
+            return REFUSED;
+        }
+    };
+    if let Some(p) = absent {
+        say(&format!("REFUSED: no machine file: write {p} (README, Settings) or set FORGE_MACHINE_CONF"));
+        return REFUSED;
+    }
+    let name = match forge_config::machine_lock(&machine, &|k| std::env::var(k).ok()) {
+        Ok(n) => n,
+        Err(e) => {
+            say(&e);
+            return REFUSED;
+        }
+    };
+    let claimed = std::env::var(LOCK_HELD).is_ok_and(|v| v == name);
+    let guard = match if claimed { forge_os::try_lock(&name) } else { forge_os::lock(&name).map(Some) } {
+        Ok(g) => g,
+        Err(e) => {
+            say(&e);
+            return REFUSED;
+        }
+    };
+    println!("{}", if guard.is_some() { "HELD" } else { "HELD (by forge)" });
+    use std::io::{Read, Write};
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stdin().read_to_end(&mut Vec::new());
+    drop(guard);
+    0
+}
+
 fn load(args: &mut Vec<String>) -> Result<(PathBuf, Settings), String> {
     let conf = match args.iter().position(|a| a == "--conf") {
         Some(i) if i + 1 < args.len() => {
@@ -48,11 +99,7 @@ fn load(args: &mut Vec<String>) -> Result<(PathBuf, Settings), String> {
     let text = std::fs::read_to_string(&conf).map_err(|e| format!("REFUSED: {} unreadable ({e})", conf.display()))?;
     // The machine file: FORGE_MACHINE_CONF, else beside the forge executable. Absent = the project carries
     // every key itself (a machine without one is legal; a project then refuses on the first key it lacks).
-    let machine_path = std::env::var_os("FORGE_MACHINE_CONF").map(PathBuf::from).or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(MACHINE_FILE))));
-    let (machine, absent) = match &machine_path {
-        Some(p) if p.is_file() => (std::fs::read_to_string(p).map_err(|e| format!("REFUSED: {} unreadable ({e})", p.display()))?, None),
-        p => (String::new(), Some(p.as_ref().map_or_else(|| MACHINE_FILE.to_string(), |p| p.display().to_string()))),
-    };
+    let (machine, absent) = machine_file()?;
     // ⚠️ A refusal on a missing key MUST name the absent machine file: on a new machine that file is the
     // real cause, and "forge.conf lacks ceiling-mb" alone sends the reader to the wrong file.
     let s = forge_config::parse(&text, &machine, &|k| std::env::var(k).ok()).map_err(|e| match &absent {
@@ -332,6 +379,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 1 && args[0] == "--hold-lock" {
+        std::process::exit(hold_lock());
+    }
     let code = match load(&mut args) {
         Err(e) => {
             say(&e);

@@ -9,6 +9,7 @@ what the others left on the RAM disk, so nobody could evict what sleeps, and eve
     forge --status                   settings, what the machine has left, idle projects, the lock
     forge --print-target             the build directory alone, for scripts that run what they built
     forge --check                    the settings read whole
+    forge --hold-lock                the machine lock alone, held until stdin closes (wrappers)
 
 Exit codes: cargo's own; 4 refused (lock held, drive missing, settings); 5 over the size ceiling;
 6 over the time budget (cargo's own tree stopped); 7 cut under a floor. 4 and 6 are the codes of the
@@ -41,7 +42,16 @@ scripts forge replaced: their callers kept working unchanged.
 `runner` is for a build that runs elsewhere (a WSL distribution, a container) while the floors that
 matter are this machine's: forge keeps the lock, floors, budget and eviction here. Every child sees
 `FORGE_LOCK_HELD=<lock>` (carried across WSL by `WSLENV` on Windows): a wrapper that takes the same lock
-must not take it again, or it waits for itself.
+must not take it again, or it waits for itself. `forge --hold-lock` believes that claim only while the
+lock is really held, so a stale variable never lets a second build through.
+
+## A plain `cargo` under the same lock (Linux, WSL)
+`sudo sh tools/cargo-lock.sh` wraps the distribution's `/usr/bin/cargo`: every cargo (an agent, an editor, a
+script) waits for the machine lock through `forge --hold-lock` (`forge.exe` first under WSL: the Windows
+lock, shared with every build of the PC), and holds it until the last process of the build is gone, killed
+included. No forge or no lock = refused with 4, never run unlocked. A pacman hook reinstalls it after a rust
+upgrade; `CARGO_LOCK_JOBS` caps the jobs (default 4). `sudo sh tools/cargo-lock-test.sh <user>` proves it on
+the machine (held while cargo runs, freed on kill, shared between users); the CI runs both on Linux.
 
 ## Memory: one machine, one RAM disk, many projects
 - One build at a time on the machine: the lock is the kernel's, released if forge dies. On Windows it is

@@ -81,6 +81,13 @@ fn read(text: &str, label: &str) -> Result<BTreeMap<&'static str, String>, Strin
     Ok(m)
 }
 
+/// The machine lock's name alone (`forge --hold-lock`, called from outside any project: WSL's cargo wrapper):
+/// the machine file's `lock`, `FORGE_LOCK` winning for one run. Every other key of the file is still checked.
+pub fn machine_lock(machine: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<String, String> {
+    let m = read(machine, "machine.conf")?;
+    env(&env_key("lock")).filter(|v| !v.is_empty()).or_else(|| m.get("lock").cloned()).ok_or_else(|| "REFUSED: machine.conf: \"lock\" missing".to_string())
+}
+
 /// Two layers, then the environment: the MACHINE file says where builds live on this machine (RAM disk,
 /// lock, floors), the PROJECT's `forge.conf` says what it builds (name, workdir, budget) and wins over the
 /// machine on any key it repeats; `FORGE_<KEY>` wins over both for one run. `{name}` in a value becomes the
@@ -168,6 +175,15 @@ mod tests {
         assert_eq!(parse(FULL, "", &env).unwrap().target, "R:\\other");
         let env = |k: &str| (k == "FORGE_BUDGET_S").then(|| "90".to_string());
         assert_eq!(parse(FULL, "", &env).unwrap().budget_s, 90);
+    }
+
+    #[test]
+    fn the_machine_lock_is_read_alone_and_the_environment_wins() {
+        let env = |k: &str| (k == "FORGE_LOCK").then(|| "Local\\y".to_string());
+        assert_eq!(machine_lock("lock Local\\x\nbudget-s 40\n", &no_env).unwrap(), "Local\\x");
+        assert_eq!(machine_lock("lock Local\\x\n", &env).unwrap(), "Local\\y");
+        assert!(machine_lock("budget-s 40\n", &no_env).unwrap_err().contains("\"lock\" missing"));
+        assert!(machine_lock("lokc x\n", &no_env).unwrap_err().contains("unknown key"));
     }
 
     #[test]

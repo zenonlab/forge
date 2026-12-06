@@ -44,15 +44,49 @@ pub fn try_lock(name: &str) -> Result<Option<MachineLock>, String> {
     }
     #[cfg(unix)]
     {
-        let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
-        let path = PathBuf::from(format!("/tmp/forge-{safe}.lock"));
-        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| format!("REFUSED: lock {} ({e})", path.display()))?;
+        let (path, f) = unix_lock_file(name)?;
         match f.try_lock() {
             Ok(()) => Ok(Some(MachineLock { _file: f })),
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(e)) => Err(format!("REFUSED: lock {} ({e})", path.display())),
         }
     }
+}
+
+/// Takes the lock named `name`, WAITING for it: the kernel wakes this thread when the holder releases or
+/// dies (no polling, no delay). Same object as `try_lock`.
+pub fn lock(name: &str) -> Result<MachineLock, String> {
+    #[cfg(windows)]
+    {
+        Ok(MachineLock { _handle: win::wait_mutex(name)? })
+    }
+    #[cfg(unix)]
+    {
+        let (path, f) = unix_lock_file(name)?;
+        f.lock().map_err(|e| format!("REFUSED: lock {} ({e})", path.display()))?;
+        Ok(MachineLock { _file: f })
+    }
+}
+
+#[cfg(unix)]
+fn unix_lock_path(name: &str) -> PathBuf {
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    PathBuf::from(format!("/tmp/forge-{safe}.lock"))
+}
+
+/// The lock file, shared by EVERY user of the machine: opened for READING when it exists (flock works on a
+/// read descriptor), created world-readable otherwise. ⚠️ NEVER open it for writing only: a file created by
+/// root (0644) would refuse every other user, and their builds would be refused instead of serialised.
+#[cfg(unix)]
+fn unix_lock_file(name: &str) -> Result<(PathBuf, File), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = unix_lock_path(name);
+    if let Ok(f) = File::open(&path) {
+        return Ok((path, f));
+    }
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| format!("REFUSED: lock {} ({e})", path.display()))?;
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644));
+    Ok((path, f))
 }
 
 /// What the machine has left, for the drive holding `dir`.
@@ -274,6 +308,26 @@ mod win {
                 // SAFETY: we close our own handle; the mutex stays held by its owner.
                 unsafe { CloseHandle(h) };
                 Ok(None)
+            }
+        }
+    }
+
+    const INFINITE: u32 = u32::MAX;
+
+    pub fn wait_mutex(name: &str) -> Result<Handle, String> {
+        let n = wide(std::ffi::OsStr::new(name));
+        // SAFETY: `n` is a NUL-terminated UTF-16 string alive for the call.
+        let h = unsafe { CreateMutexW(std::ptr::null_mut(), 0, n.as_ptr()) };
+        if h.is_null() {
+            return Err(format!("REFUSED: cannot open the machine lock {name}"));
+        }
+        // SAFETY: `h` is a valid mutex handle; the wait returns when this thread owns it (or it was abandoned).
+        match unsafe { WaitForSingleObject(h, INFINITE) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Handle(h)),
+            _ => {
+                // SAFETY: we close our own handle.
+                unsafe { CloseHandle(h) };
+                Err(format!("REFUSED: waiting for the machine lock {name} failed"))
             }
         }
     }

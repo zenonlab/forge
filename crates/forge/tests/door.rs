@@ -168,3 +168,44 @@ fn an_unknown_key_is_refused_with_4() {
     assert!(said(&o).contains("unknown key \"jobs\""), "{}", said(&o));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// `forge --hold-lock` run as WSL's cargo wrapper runs it: stdin a pipe, the first line read.
+fn hold(d: &Path, held_by: Option<&str>, stdin: std::process::Stdio) -> std::process::Child {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_forge"));
+    c.arg("--hold-lock").current_dir(d).env("FORGE_MACHINE_CONF", d.join("machine.conf")).env_remove("FORGE_LOCK").env_remove("FORGE_LOCK_HELD");
+    if let Some(n) = held_by {
+        c.env("FORGE_LOCK_HELD", n);
+    }
+    c.stdin(stdin).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap()
+}
+
+fn first_line(c: &mut std::process::Child) -> String {
+    use std::io::BufRead;
+    let mut l = String::new();
+    std::io::BufReader::new(c.stdout.as_mut().unwrap()).read_line(&mut l).unwrap();
+    l.trim().to_string()
+}
+
+#[test]
+fn hold_lock_holds_until_stdin_closes_and_believes_a_claim_only_while_held() {
+    let d = scratch("hold");
+    let lock = lock_name("hold");
+    std::fs::write(d.join("machine.conf"), format!("lock {lock}\n")).unwrap();
+    let mut holder = hold(&d, None, std::process::Stdio::piped());
+    assert_eq!(first_line(&mut holder), "HELD");
+    assert!(forge_os::try_lock(&lock).unwrap().is_none(), "the lock must be held while stdin is open");
+    // A child of the holder: told the lock is held, it must NOT wait (deadlock) and must not take it.
+    let mut child = hold(&d, Some(&lock), std::process::Stdio::null());
+    assert_eq!(first_line(&mut child), "HELD (by forge)");
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    drop(holder.stdin.take());
+    assert_eq!(holder.wait().unwrap().code(), Some(0));
+    assert!(forge_os::try_lock(&lock).unwrap().is_some(), "stdin closed: the lock must be released");
+    // A stale claim (nobody holds the lock) is not believed: the lock is taken.
+    let mut stale = hold(&d, Some(&lock), std::process::Stdio::piped());
+    assert_eq!(first_line(&mut stale), "HELD");
+    assert!(forge_os::try_lock(&lock).unwrap().is_none(), "a stale claim must still take the lock");
+    drop(stale.stdin.take());
+    assert_eq!(stale.wait().unwrap().code(), Some(0));
+    let _ = std::fs::remove_dir_all(&d);
+}

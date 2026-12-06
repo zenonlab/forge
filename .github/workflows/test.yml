@@ -6,9 +6,9 @@ name: test
 on:
   push:
     branches: [main]
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", ".github/workflows/test.yml"]
+    paths: ["crates/**", "tools/**", "Cargo.toml", "Cargo.lock", ".github/workflows/test.yml"]
   pull_request:
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", ".github/workflows/test.yml"]
+    paths: ["crates/**", "tools/**", "Cargo.toml", "Cargo.lock", ".github/workflows/test.yml"]
   workflow_dispatch:
 concurrency:
   group: test-${{ github.ref }}
@@ -26,3 +26,18 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5 — pinned 2026-12-04
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo test --workspace --locked -q
+  # The cargo wrapper on NATIVE Linux (no WSL, no Windows mutex): the distribution's cargo wrapped by
+  # tools/cargo-lock.sh, forge's flock as the machine lock, proven held while a cargo runs, freed on kill -9,
+  # and shared between root and the runner's user (tools/cargo-lock-test.sh).
+  cargo-lock:
+    runs-on: ubuntu-latest
+    env:
+      SYSTEM_PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5 — pinned 2026-12-04
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked -q -p forge
+      - run: sudo install -m 755 target/release/forge /usr/local/bin/forge && echo "lock ci-cargo-lock" | sudo tee /usr/local/bin/forge-machine.conf
+      - run: sudo apt-get update -q && sudo apt-get install -y -q cargo
+      - run: sudo env PATH="$SYSTEM_PATH" sh tools/cargo-lock.sh
+      - run: sudo env PATH="$SYSTEM_PATH" sh tools/cargo-lock-test.sh "$(id -un)"
