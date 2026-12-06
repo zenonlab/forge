@@ -370,6 +370,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         let mut grace_used = false;
         let mut lowest = adm.start_ram;
         let mut crowded = !adm.alone;
+        let mut high_since: Option<Instant> = None;
         let mut end = |m: &str| {
             guard.stop();
             let _ = rx.recv_timeout(Duration::from_secs(5));
@@ -402,6 +403,8 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 forge_decide::Yield::Keep => None,
             };
             let psi = forge_os::memory_pressure();
+            // Since when the kernel's stall has stayed at the OS killer's level (forge_decide::CUT_FULL_PCT).
+            high_since = if psi.is_some_and(|p| p >= forge_decide::CUT_FULL_PCT) { high_since.or(Some(Instant::now())) } else { None };
             let mut gave_way = None;
             if forge_decide::crossed(r, f).is_some() {
                 // Give back first: a turn that evicted something NEVER cuts; cut only when nothing is left to give.
@@ -433,9 +436,11 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 let left = forge_os::memory_left(r).map_or("unknown".into(), |m| format!("{m} MB"));
                 let why = format!("memory pressure (memory left {left}, reserve {} MB{})", s.floor_ram_mb, psi.map_or(String::new(), |p| format!(", PSI full avg10 {p:.1} %")));
                 gave_way = yield_now(why.clone());
-                // ⚠️ Alone with ONE job and still under pressure: this machine cannot hold this build. Cut it rather
-                // than let the whole machine thrash (the human's programs stall with it); NEVER keep going.
-                if gave_way.is_none() && others.is_empty() {
+                // ⚠️ Alone with ONE job and the machine really failing (its reserve eaten, or the OS killer's own
+                // stall held, forge_decide::cut_alone): this machine cannot hold this build. Cut it rather than
+                // let the whole machine thrash. A milder stall keeps going: a cut throws the build away.
+                let reserve_eaten = forge_decide::pressure(forge_os::memory_left(r), s.floor_ram_mb, None);
+                if gave_way.is_none() && others.is_empty() && forge_decide::cut_alone(reserve_eaten, high_since.map(|t| t.elapsed().as_secs())) {
                     end(&format!("CUT: {why} with a single job and nothing else building: this machine cannot hold this build"));
                     return CUT;
                 }

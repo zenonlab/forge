@@ -20,8 +20,10 @@ changing its clause in the same commit.
   the door wait test (its first build is its measure).
 - F2c. Memory pressure (memory left under `floor-ram-mb`, or Linux PSI full avg10 above 1 %): the youngest
   build gives way ("GAVE WAY: ...", its tree stopped, admitted again with the same jobs, or half alone);
-  an older one keeps its work; alone with 1 job still under pressure = cut (7). Tests:
+  an older one keeps its work; alone with 1 job = cut (7) only when its reserve is eaten or full avg10
+  stays at 60 % for 30 s (systemd-oomd's defaults), else it keeps going. Tests:
   `forge-decide::under_pressure_the_youngest_gives_way_and_a_lone_build_shrinks`,
+  `forge-decide::a_lone_build_is_cut_only_where_the_os_own_killer_would_act`,
   `forge-decide::pressure_is_what_the_kernel_says_never_a_guess`; the wiring: measured (README, Memory).
 - F3. A build drive that does not exist = "REFUSED: drive <root> of <target> does not exist", 4.
   Test: `door::a_missing_drive_is_refused_by_name` (Windows).

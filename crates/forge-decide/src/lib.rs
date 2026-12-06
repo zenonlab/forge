@@ -182,6 +182,21 @@ pub enum Yield {
     Retry { jobs: u32 },
 }
 
+/// Stall above which a lone one-job build is CUT, and for how long (systemd-oomd's documented defaults,
+/// oomd.conf `DefaultMemoryPressureLimit=60%`, `DefaultMemoryPressureDurationSec=30s`: the kernel's memory
+/// killer of the OS acts there). ⚠️ NEVER `PRESSURE_FULL_PCT` for a cut: measured 06/12/2026 on the 2 GB
+/// bench VM, the coquille alone on one job was cut at full avg10 1.1 % with 1 399 MB still left. Giving way
+/// is undone by the next turn; a cut throws the build away.
+pub const CUT_FULL_PCT: f64 = 60.0;
+pub const CUT_FULL_FOR_S: u64 = 30;
+
+/// Whether a lone build on ONE job (nothing smaller to try) is cut: the machine's reserve is being eaten
+/// (memory left under `floor-ram-mb`), or the kernel has stalled every task `CUT_FULL_PCT` of the time for
+/// `CUT_FULL_FOR_S` (`high_for_s` = seconds full avg10 has stayed at or above it). Otherwise it keeps going.
+pub fn cut_alone(reserve_eaten: bool, high_for_s: Option<u64>) -> bool {
+    reserve_eaten || high_for_s.is_some_and(|s| s >= CUT_FULL_FOR_S)
+}
+
 pub fn on_pressure(youngest: bool, alone: bool, jobs: u32) -> Yield {
     if !youngest || (alone && jobs <= 1) {
         Yield::Keep
@@ -291,6 +306,15 @@ mod tests {
         assert_eq!(on_pressure(true, false, 4), Yield::Retry { jobs: 4 }, "the youngest waits for room, same jobs");
         assert_eq!(on_pressure(true, true, 4), Yield::Retry { jobs: 2 }, "alone: half the jobs");
         assert_eq!(on_pressure(true, true, 1), Yield::Keep, "alone with 1 job: nothing smaller (floors decide)");
+    }
+
+    #[test]
+    fn a_lone_build_is_cut_only_where_the_os_own_killer_would_act() {
+        assert!(!cut_alone(false, None), "no stall at all: keep");
+        assert!(!cut_alone(false, Some(CUT_FULL_FOR_S - 1)), "a stall not yet held 30 s: keep");
+        assert!(cut_alone(false, Some(CUT_FULL_FOR_S)), "held at 60 % for 30 s: cut");
+        assert!(cut_alone(true, None), "the machine's reserve eaten: cut");
+        assert!(pressure(None, 0, Some(1.1)) && CUT_FULL_PCT > 1.1, "1.1 % (VM, 06/12) gives way, never cuts");
     }
 
     #[test]

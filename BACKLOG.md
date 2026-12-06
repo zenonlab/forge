@@ -39,6 +39,8 @@ sleeps on it.
       gave way 4 -> 2 -> 1 and was cut (7) in 58 s, SSH unreachable meanwhile; its build zone is a tmpfs
       (690 MB of RAM on that VM). To finish: the coquille's need at 1 job on that VM (build on disk), then
       the zone's place decided by the machine (tmpfs only where RAM allows), the coquille built there.
+- [x] Alone on 1 job, the coquille was cut on the VM at PSI full avg10 1.1 % with 1 399 MB left (182 s in):
+      a cut now needs the reserve eaten or 60 % held 30 s (systemd-oomd's defaults, test red then green).
 - [x] A never-measured build started with every core and froze the 2 GB VM before the first watch turn:
       it now starts on what the memory left allows at 1 GB a job (`UNMEASURED_JOB_MB`, test red then green).
 - [ ] Watch faster than once a second on Linux: a PSI trigger (kernel Documentation/accounting/psi.rst,
