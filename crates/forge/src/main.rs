@@ -101,6 +101,8 @@ struct Admitted {
     jobs: u32,
     start_ram: Option<u64>,
     alone: bool,
+    /// The memory ceiling asked of the door, (min, max) MB (forge_decide::ceiling).
+    ceiling: (u64, u64),
 }
 
 /// What the running builds reserved and have not taken yet (MB): each is deemed to have taken what RAM fell
@@ -128,7 +130,7 @@ fn admission(lock: &str, project: Option<&str>, reserve_mb: u64, dir: &Path, cap
             let reserved = need.map_or(room, |n| n.reserve(jobs));
             if let Some(place) = forge_os::take_place(lock, reserved, ram.unwrap_or(0), jobs)? {
                 drop(arbiter);
-                return Ok(Admitted { place, jobs, start_ram: ram, alone: run.is_empty() });
+                return Ok(Admitted { place, jobs, start_ram: ram, alone: run.is_empty(), ceiling: forge_decide::ceiling(need, reserved, room) });
             }
         }
         drop(arbiter);
@@ -382,7 +384,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         }
         // ⚠️ The build's tree dies with forge, however forge dies (forge_os::TreeGuard): `guard` is released on
         // every path where forge itself ends the build, NEVER dropped silently.
-        let (mut child, mut guard) = match forge_os::start(program, &args, &work, &env) {
+        let (mut child, mut guard) = match forge_os::start(&format!("forge {}", s.name), adm.ceiling, program, &args, &work, &env) {
             Ok(c) => c,
             Err(e) => {
                 say(&e);
@@ -401,7 +403,8 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         let mut crowded = !adm.alone;
         let mut high_since: Option<Instant> = None;
         let mut kernel_told = false;
-        let mut end = |m: &str| {
+        let mut hit = false;
+        let end = |guard: &mut forge_os::TreeGuard, m: &str| {
             guard.stop();
             let _ = rx.recv_timeout(Duration::from_secs(5));
             guard.release();
@@ -415,8 +418,10 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Ok(1),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             }
+            // Linux reads the hit only while the scope lives: asked every watch turn (Windows keeps it).
+            hit |= guard.hit_ceiling();
             if first.elapsed() >= budget {
-                end(&format!("OVER BUDGET: cargo {} ran past {} s; its own process tree was stopped", cargo_args.join(" "), s.budget_s));
+                end(&mut guard, &format!("OVER BUDGET: cargo {} ran past {} s; its own process tree was stopped", cargo_args.join(" "), s.budget_s));
                 return OVER_BUDGET;
             }
             let r = forge_os::reading(&target);
@@ -457,7 +462,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                         // make-room already ran once in this run: never again each second while the kernel decides.
                         gave_way = yield_now(c.clone());
                         if gave_way.is_none() && forge_decide::cut_alone(true, true, held_s) {
-                            end(&format!("CUT: {c}, and the kernel stalled every task {} % of the time for {} s: this machine cannot hold this build", forge_decide::CUT_FULL_PCT, forge_decide::CUT_FULL_FOR_S));
+                            end(&mut guard, &format!("CUT: {c}, and the kernel stalled every task {} % of the time for {} s: this machine cannot hold this build", forge_decide::CUT_FULL_PCT, forge_decide::CUT_FULL_FOR_S));
                             return CUT;
                         }
                         if gave_way.is_none() && !kernel_told {
@@ -472,7 +477,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                             let c = forge_decide::crossed(forge_os::reading(&target), f).unwrap_or_else(|| "a floor".into());
                             gave_way = if ram_low { yield_now(c.clone()) } else { None };
                             if gave_way.is_none() && !(kernel_decides && !forge_decide::cut_alone(true, true, held_s)) {
-                                end(&format!("CUT: {c}; cargo's own process tree was stopped"));
+                                end(&mut guard, &format!("CUT: {c}; cargo's own process tree was stopped"));
                                 return CUT;
                             }
                         }
@@ -487,14 +492,29 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 // let the whole machine thrash. A milder stall keeps going: a cut throws the build away.
                 let reserve_eaten = forge_decide::pressure(forge_os::memory_left(r), s.floor_ram_mb, None);
                 if gave_way.is_none() && others.is_empty() && forge_decide::cut_alone(reserve_eaten, psi.is_some(), high_since.map(|t| t.elapsed().as_secs())) {
-                    end(&format!("CUT: {why} with a single job and nothing else building: this machine cannot hold this build"));
+                    end(&mut guard, &format!("CUT: {why} with a single job and nothing else building: this machine cannot hold this build"));
                     return CUT;
                 }
             }
             if let Some((why, jobs)) = gave_way {
-                end(&format!("GAVE WAY: {why}; its tree was stopped, it starts again with {jobs} job(s) once there is room"));
+                end(&mut guard, &format!("GAVE WAY: {why}; its tree was stopped, it starts again with {jobs} job(s) once there is room"));
                 break Err(jobs);
             }
+        };
+        // A build that failed AT its memory ceiling failed for want of memory, not for its code: its need grows
+        // and it starts again (the door decides whether the machine holds the bigger ceiling, else REFUSED).
+        hit |= guard.hit_ceiling();
+        let turn = match turn {
+            Ok(code) if code != 0 && hit => {
+                let at = guard.ceiling_mb().unwrap_or(adm.ceiling.1);
+                let grown = forge_decide::grown_need(forge_os::read_need(&s.name), at);
+                forge_os::write_need(&s.name, grown);
+                let m = format!("OVER ITS MEMORY CEILING: cargo failed at the {at} MB the door gave it; its need is now {} MB, it starts again", grown.whole_mb);
+                say(&m);
+                journal(s, &m);
+                Err(adm.jobs)
+            }
+            t => t,
         };
         match turn {
             Ok(code) => {

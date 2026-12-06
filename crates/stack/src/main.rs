@@ -290,10 +290,15 @@ fn gates_pass(dir: &Path, gates: &[String]) -> Result<bool, String> {
 
 /// git with the push token in its environment only (see `stack_plan::basic_auth`).
 fn git_authed(root: &Path, header: &str, args: &[&str]) -> Result<(), String> {
-    let st = Command::new("git").args(args).current_dir(root).stdin(Stdio::null())
+    git_authed_out(root, header, args).map(|_| ())
+}
+
+/// `git_authed` that also returns what git printed (ls-remote).
+fn git_authed_out(root: &Path, header: &str, args: &[&str]) -> Result<String, String> {
+    let o = Command::new("git").args(args).current_dir(root).stdin(Stdio::null()).stderr(Stdio::inherit())
         .envs([("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "http.extraHeader"), ("GIT_CONFIG_VALUE_0", header)])
-        .status().map_err(|e| e.to_string())?;
-    if st.success() { Ok(()) } else { Err(format!("REFUSED: git {} failed (token, URL or network)", args[0])) }
+        .output().map_err(|e| e.to_string())?;
+    if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).into_owned()) } else { Err(format!("REFUSED: git {} failed (token, URL or network)", args[0])) }
 }
 
 /// `stack publish <message file>`: the current tree as ONE commit on top of the public main, under the
@@ -342,12 +347,24 @@ fn publish(args: &[String]) -> Result<i32, String> {
         return Err("REFUSED: the tree fails the gates (read above)".into());
     }
     let header = stack_plan::basic_auth(&token);
-    git_authed(&root, &header, &["fetch", "-q", &url, "main"])?;
-    let parent = git(&root, &["rev-parse", "FETCH_HEAD"]).ok_or("REFUSED: no public main fetched")?;
-    if git(&root, &["rev-parse", &format!("{parent}^{{tree}}")]) == git(&root, &["rev-parse", "HEAD^{tree}"]) {
-        return Err("REFUSED: nothing to publish: the public tree is already this one".into());
+    // A brand-new public repository has no main yet: the first publication is a root commit. Asked to the
+    // remote (ls-remote), never inferred from a failed fetch (a bad token fails the same way).
+    let heads = git_authed_out(&root, &header, &["ls-remote", &url, "refs/heads/main"])?;
+    let parent = if heads.trim().is_empty() {
+        None
+    } else {
+        git_authed(&root, &header, &["fetch", "-q", &url, "main"])?;
+        let p = git(&root, &["rev-parse", "FETCH_HEAD"]).ok_or("REFUSED: no public main fetched")?;
+        if git(&root, &["rev-parse", &format!("{p}^{{tree}}")]) == git(&root, &["rev-parse", "HEAD^{tree}"]) {
+            return Err("REFUSED: nothing to publish: the public tree is already this one".into());
+        }
+        Some(p)
+    };
+    let mut tree_args = vec!["commit-tree", "HEAD^{tree}"];
+    if let Some(p) = &parent {
+        tree_args.extend(["-p", p.as_str()]);
     }
-    let mut child = Command::new("git").args(["commit-tree", "HEAD^{tree}", "-p", &parent]).current_dir(&root)
+    let mut child = Command::new("git").args(&tree_args).current_dir(&root)
         .envs([("GIT_AUTHOR_NAME", &name), ("GIT_AUTHOR_EMAIL", &email), ("GIT_COMMITTER_NAME", &name), ("GIT_COMMITTER_EMAIL", &email)])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     use std::io::Write;
@@ -358,7 +375,10 @@ fn publish(args: &[String]) -> Result<i32, String> {
         return Err("REFUSED: git commit-tree failed".into());
     }
     git_authed(&root, &header, &["push", "-q", &url, &format!("{commit}:refs/heads/main")])?;
-    say(&format!("published {commit} on top of {parent}"));
+    say(&match &parent {
+        Some(p) => format!("published {commit} on top of {p}"),
+        None => format!("published {commit} as the first commit of {url}"),
+    });
     Ok(0)
 }
 

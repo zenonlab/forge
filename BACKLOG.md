@@ -34,6 +34,31 @@ sleeps on it.
       commit left too (no page file: 9.3 GB RAM but 6.3 GB commit left). Floors moved from the coquille's
       forge.conf to the PC's machine file (same values): a 3 GB floor starved the 2 GB bench VM forever.
 
+## 00. ONE door for every framework (operator, 06/12/2026), FIRST
+Finish line: every program of ours runs its heavy work (builds, renders, local AI, VMs) through ONE memory
+door, compiled into it (no daemon, nothing to install apart), and the door is the same everywhere.
+Why: no page file means the commit limit is the RAM; the PC logged 7 « virtual memory exhausted » events on
+06/12 (RAM drive 5.2-8.6 GB, WSL 6.2-9.4 GB, an agent 3.4 GB) and froze twice: each tool watched alone, nobody
+added the maxima. Watching cannot prove anything (a build commits GBs between two looks); an addition can.
+- [x] The door is `admit` (zenonlab/admit, its own repository, std only, CI Linux + macOS + Windows + a root
+      Linux job proving the systemd ceiling): `admit::run` starts a job only if memory left covers every
+      running job's ceiling + every reserved process + the job's ceiling + the floor, then the kernel holds it
+      under that ceiling (Windows job object, Linux systemd scope, macOS declared). A library, not a program:
+      "installed once, upgraded if older" is Cargo's pinned revision in each program (06/12).
+- [x] forge starts every build through it (forge-os `start`): ceiling = forge_decide::ceiling (measured:
+      what the arbiter reserved up to twice the measure; never measured: all the room), sized under the
+      door's lock (`min_mb`); a build that fails AT its ceiling grows its need and starts again (seen red on a
+      sabotage); a door refusal is exit 4 « REFUSED by the memory door » (tested). Cost: +47 KB, a no-op build
+      0.19 s end to end (06/12).
+- [ ] This PC's machine file (`%ProgramData%\admit\machine.conf`): reserves for what grows outside the door
+      (RamDyn.exe = R: size, vmmemWSL = WSL cap). OPERATOR DECISION: with R: 12 GB + WSL 10 GB + floor 3 GB
+      the addition refuses every build on ~14 GB of commit left: R: or the WSL cap must shrink first.
+- [ ] Plugged next, each with a guard red on a heavy launch outside the door: the coquille's bench VM, the
+      local AI's renders and servers (Nekora), the Node frameworks' heavy steps.
+- [ ] forge-os keeps its own job-object FFI (forge's kill-on-close job): move it into admit (one FFI).
+- [ ] WSL's `/usr/local/bin/stack` (Linux build) predates the first-publication fix (7920212): rebuild it
+      in WSL (publication runs from Windows, so nothing uses the gap today).
+
 ## 0. Arbiter, still open (06/12)
 - [x] The coquille on native Linux (06/12, 6 GB copy of the bench VM, desktop running, from empty): the SAME
       forge.conf, its runner compiler.sh, nothing overridden: code 0 in 191 s, zone 3 272 MiB in tmpfs, two

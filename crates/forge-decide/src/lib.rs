@@ -166,6 +166,32 @@ pub const PRESSURE_FULL_PCT: f64 = 1.0;
 /// freezes a small machine.
 pub const UNMEASURED_JOB_MB: u64 = 1024;
 
+/// The least ceiling any build gets (MB): cargo and one rustc commit a few hundred MB just to start; a
+/// measure below it (a tiny project, a test double) would make a ceiling nothing can start under.
+pub const CEILING_FLOOR_MB: u64 = 512;
+
+/// The memory ceiling a build asks the door (admit) for, `(min, max)` MB; the door gives whatever fits between
+/// them, decided under its lock, and the kernel enforces it. Measured: at least what the arbiter reserved, up
+/// to TWICE the measured whole (a build may grow past its last measure: a new dependency, a bigger crate).
+/// Never measured: at least one job's assumed cost, up to all the room (its first build is its measure).
+/// ⚠️ NEVER a ceiling equal to the measure alone: a build 1 MB bigger than last time would fail every time.
+pub fn ceiling(need: Option<Need>, reserved_mb: u64, room_mb: u64) -> (u64, u64) {
+    match need {
+        Some(n) => {
+            let min = reserved_mb.max(n.per_job_mb).max(CEILING_FLOOR_MB);
+            (min, n.whole_mb.saturating_mul(2).max(min))
+        }
+        None => (UNMEASURED_JOB_MB.max(CEILING_FLOOR_MB), room_mb.max(UNMEASURED_JOB_MB)),
+    }
+}
+
+/// The need after a build failed AT its ceiling (the door says it hit it): its whole is twice that ceiling,
+/// so the next turn asks for more. ⚠️ Written ONLY on a hit: any other failure measures nothing.
+pub fn grown_need(known: Option<Need>, ceiling_mb: u64) -> Need {
+    let whole = ceiling_mb.saturating_mul(2).max(known.map_or(0, |n| n.whole_mb));
+    Need { per_job_mb: known.map_or(UNMEASURED_JOB_MB, |n| n.per_job_mb).min(whole), whole_mb: whole }
+}
+
 /// "full avg10" of `/proc/pressure/memory` (kernel Documentation/accounting/psi.rst: lines `some ...` and
 /// `full avg10=X avg60=Y avg300=Z total=N`). `None` when absent or unreadable.
 pub fn psi_full_avg10(text: &str) -> Option<f64> {
@@ -226,6 +252,26 @@ pub fn measured_per_job(start_mb: u64, lowest_mb: u64, jobs: u32, alone: bool, k
 pub const STAMP: &str = ".forge-last";
 /// File of the library cache holding the fingerprint it was written under.
 pub const CACHE_MARK: &str = ".forge-fingerprint";
+
+#[cfg(test)]
+mod ceiling_tests {
+    use super::*;
+
+    #[test]
+    fn ceiling_gives_headroom_and_grows_on_a_hit() {
+        let n = Need { per_job_mb: 500, whole_mb: 1_500 };
+        assert_eq!(ceiling(Some(n), 1_000, 9_000), (1_000, 3_000));
+        assert_eq!(ceiling(Some(n), 100, 9_000), (CEILING_FLOOR_MB, 3_000));
+        assert_eq!(ceiling(Some(Need { per_job_mb: 1, whole_mb: 1 }), 1, 9_000), (CEILING_FLOOR_MB, CEILING_FLOOR_MB));
+        assert_eq!(ceiling(None, 9_000, 9_000), (UNMEASURED_JOB_MB, 9_000));
+        assert_eq!(ceiling(None, 0, 0), (UNMEASURED_JOB_MB, UNMEASURED_JOB_MB));
+        assert_eq!(grown_need(Some(n), 3_000), Need { per_job_mb: 500, whole_mb: 6_000 });
+        assert_eq!(grown_need(None, 2_000), Need { per_job_mb: UNMEASURED_JOB_MB, whole_mb: 4_000 });
+        // The next turn's ceiling is above the one it hit.
+        let (_, max) = ceiling(Some(grown_need(Some(n), 3_000)), 1_000, 99_000);
+        assert!(max > 3_000);
+    }
+}
 
 #[cfg(test)]
 mod tests {

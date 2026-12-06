@@ -71,3 +71,10 @@ changing its clause in the same commit.
   machine; a prefix such as `wsl -d <distro> -u root --` under Windows); missing = refused (4). `{linux}` in
   any value becomes that prefix, so one project file builds on every machine. Test:
   `forge-config::linux_names_how_this_machine_runs_a_linux_command`.
+- F15. Every build is born through the memory door (`admit::run`, zenonlab/admit): started only if memory
+  left covers every running job's ceiling, the reserved processes, its own ceiling (forge_decide::ceiling,
+  sized under the door's lock) and the floor; it waits while others run; refused = exit 4 « REFUSED by the
+  memory door »; held under that ceiling by the kernel. A build that fails AT its ceiling grows its need and
+  starts again. Tests: `door::the_memory_door_refuses_a_build_the_machine_cannot_hold`,
+  `door::a_build_that_hits_its_memory_ceiling_grows_its_need_and_starts_again`,
+  `forge-os::door_guard::the_build_is_born_through_the_memory_door_only`.

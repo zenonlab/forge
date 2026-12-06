@@ -122,5 +122,7 @@ all at once: red on a gap, on an exception for a complete or missing repository,
 Exceptions: `<repository folder> protection <reason>` per line. `--hook` prints to stdout and exits 0,
 for a session-start hook whose harness reads stdout only then.
 
-Zero external crates. `forge.conf` here makes forge build itself. Contract: `CONTRACT.md`.
+Zero third-party crates; one dependency of ours, `admit` (zenonlab/admit, std only), the memory door every
+build goes through: started only if the machine holds its ceiling, then held under it by the kernel.
+`forge.conf` here makes forge build itself. Contract: `CONTRACT.md`.
 Work list: `BACKLOG.md`.

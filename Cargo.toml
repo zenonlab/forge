@@ -1,5 +1,6 @@
 # forge: ONE compile door for every Rust project (see README.md, CONTRACT.md).
-# WARNING: ZERO external crates (std only): forge must build on any machine, offline, in seconds.
+# WARNING: ZERO third-party crates (std only): forge must build on any machine in seconds. The one dependency
+# is admit (zenonlab/admit, ours, std only): the machine's memory door every program of the fleet shares.
 # Many small crates: pure decisions never depend on I/O, all OS knowledge in forge-os, the binary assembles.
 [workspace]
 resolver = "3"
@@ -11,6 +12,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+admit = { git = "https://github.com/zenonlab/admit", rev = "caabb7556e69e52c1e3f05ee3f02772bdbdb2dda" }
 forge-config = { path = "crates/forge-config" }
 forge-decide = { path = "crates/forge-decide" }
 forge-os = { path = "crates/forge-os" }

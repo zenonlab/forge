@@ -9,4 +9,5 @@ publish = false
 doctest = false
 
 [dependencies]
+admit.workspace = true
 forge-decide.workspace = true

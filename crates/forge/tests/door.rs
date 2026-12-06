@@ -1,5 +1,6 @@
 //! The door's behaviours on the REAL binary: each case is a project folder with a whole `forge.conf`,
-//! the machine file pointed at nothing (tests never read this machine's settings).
+//! the machine file pointed at nothing (tests never read this machine's settings), the memory door's too
+//! (admit: its own machine file and ledger per test, so the operator's reserves never decide a test).
 //! WARNING: no case here lets cargo build anything: every refusal happens before cargo starts, and the
 //! budget case stops cargo at once. A case that built would cost seconds and write a build directory.
 
@@ -37,7 +38,7 @@ fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
 /// ⚠️ WSLENV too: under `forge test` it already names FORGE_LOCK_HELD, which hid a lost name (CI, 06/12/2026).
 fn bare(dir: &Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_forge"));
-    c.current_dir(dir).env("FORGE_MACHINE_CONF", dir.join("no-machine-file"));
+    c.current_dir(dir).env("FORGE_MACHINE_CONF", dir.join("no-machine-file")).env("ADMIT_MACHINE_CONF", dir.join("no-admit-file")).env("ADMIT_LEDGER", dir.join("admit-ledger"));
     for k in ["FORGE_TARGET", "FORGE_BUDGET_S", "FORGE_FLOOR_DISK_MB", "FORGE_EVICT_ROOT", "FORGE_LOCK", "WSLENV"] {
         c.env_remove(k);
     }
@@ -183,6 +184,59 @@ fn a_missing_key_without_a_machine_file_names_the_machine_file() {
 }
 
 /// A command that prints one environment variable followed by the name given as forge's argument.
+/// The role this test binary plays when forge runs it as a runner (`eat:<MB>`: commit and touch that much).
+const ROLE: &str = "FORGE_TEST_ROLE";
+
+/// Not a test of its own: the body a runner runs (`<this binary> --exact --quiet eater`). Without a role: nothing.
+#[test]
+fn eater() {
+    if let Ok(r) = std::env::var(ROLE)
+        && let Some(mb) = r.strip_prefix("eat:")
+    {
+        let mb: usize = mb.parse().unwrap();
+        let mut v: Vec<u8> = Vec::new();
+        if v.try_reserve_exact(mb << 20).is_err() {
+            std::process::exit(3);
+        }
+        v.resize(mb << 20, 1);
+        assert_eq!(v[v.len() / 2], 1);
+    }
+}
+
+/// The memory door (admit) refuses, by name and before anything starts, a build the machine cannot hold:
+/// here its floor alone is more than any machine has. Exit 4, the runner never ran.
+#[test]
+fn the_memory_door_refuses_a_build_the_machine_cannot_hold() {
+    let d = scratch("door");
+    let lock = lock_name("door");
+    conf(&d, &d.join("target"), &lock, print_env_runner());
+    let machine = d.join("admit.conf");
+    std::fs::write(&machine, "floor-mb 999999999\n").unwrap();
+    let o = forge(&d, &["CARGO_BUILD_JOBS"], &[("ADMIT_MACHINE_CONF", machine.to_str().unwrap())]);
+    assert_eq!(o.status.code(), Some(4), "{}", said(&o));
+    assert!(said(&o).contains("REFUSED by the memory door") && said(&o).contains("999999999 MB floor"), "{}", said(&o));
+    assert!(o.stdout.is_empty(), "the runner ran past the door: {}", String::from_utf8_lossy(&o.stdout));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A build that hits the ceiling the door gave it failed for want of memory: forge grows its need and starts
+/// it again, under a bigger ceiling, and it succeeds. Windows: the kernel's peak keeps the refused try after
+/// the exit (Linux reads the hit while the scope lives, Linux CI has no user scope to prove it on).
+#[cfg(windows)]
+#[test]
+fn a_build_that_hits_its_memory_ceiling_grows_its_need_and_starts_again() {
+    let d = scratch("hit");
+    let lock = lock_name("hit");
+    let me = std::env::current_exe().unwrap();
+    conf(&d, &d.join("target"), &lock, &format!("runner {} --exact --quiet", me.display()));
+    // Measured 300 MB: its ceiling is at most 600 MB, the build takes 700.
+    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 300, whole_mb: 300 });
+    let o = forge(&d, &["eater"], &[(ROLE, "eat:700")]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert!(said(&o).contains("OVER ITS MEMORY CEILING: cargo failed at the 600 MB the door gave it; its need is now 1200 MB"), "{}", said(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 fn print_env_runner() -> &'static str {
     if cfg!(windows) { "runner cmd /c set" } else { "runner printenv" }
 }

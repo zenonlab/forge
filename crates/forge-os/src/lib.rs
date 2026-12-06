@@ -333,6 +333,8 @@ pub struct TreeGuard {
     tree: u32,
     #[cfg(unix)]
     guard: Option<(Option<std::process::ChildStdin>, Child)>,
+    /// The door's hold (admit): the build's ledger entry and kernel memory ceiling, kept while it runs.
+    hold: Option<admit::Hold>,
 }
 
 /// The word forge writes to its guard when the build ended or forge stopped it: the guard stops nothing.
@@ -341,20 +343,20 @@ const GUARD_RELEASE: &[u8] = b"released\n";
 
 /// Starts `program args` in `dir` with `env`, in ITS OWN process group, stdio inherited (the caller sees
 /// cargo live), its tree bound to forge's life (`TreeGuard`). No guard = no build (fail-closed).
+/// ⚠️ THROUGH THE MEMORY DOOR, always: `admit::run` (zenonlab/admit, the door every program of the fleet
+/// shares) starts the build only if memory left covers what every running job and reserved process may
+/// still take, plus this build's ceiling (whatever fits between `min_mb` and `max_mb`), plus the floor; it
+/// waits for room while others run, and the kernel then holds the build under that ceiling (Windows job
+/// object, Linux systemd scope). NEVER `Command::spawn` here: a build the door does not count is exactly
+/// what froze the machine (06/12/2026, commit exhausted with no page file).
 /// ⚠️ LOWEST priority, always: the human's programs (a game, a browser) get the processor first, the builds take
 /// what is left (operator, 06/12/2026). Unix: `nice -n 19` (POSIX utility, inherited by every descendant);
 /// Windows: BELOW_NORMAL_PRIORITY_CLASS (inherited by children). A build is never slower when nobody else runs.
-pub fn start(program: &str, args: &[String], dir: &Path, env: &[(&str, String)]) -> Result<(Child, TreeGuard), String> {
-    #[cfg(unix)]
-    let mut c = {
-        let mut c = Command::new("nice");
-        c.args(["-n", "19", program]);
-        c
+pub fn start(name: &str, (min_mb, max_mb): (u64, u64), program: &str, args: &[String], dir: &Path, env: &[(&str, String)]) -> Result<(Child, TreeGuard), String> {
+    let refused = |e: admit::Error| match e {
+        admit::Error::Refused(r) => format!("REFUSED by the memory door: {r}"),
+        e => format!("REFUSED: cannot start {program} in {} through the memory door ({e})", dir.display()),
     };
-    #[cfg(windows)]
-    let mut c = Command::new(program);
-    c.args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v)));
-    let refused = |e: std::io::Error| format!("REFUSED: cannot start {program} in {} ({e})", dir.display());
     // ⚠️ Linux: the build is the kernel's FIRST victim on true memory exhaustion (oom_score_adj 1000, man 5 proc;
     // raising it needs no privilege), never the human's programs: forge leaves a lone one-job build to the
     // kernel instead of cutting it on its reserve (forge_decide::cut_alone). Set on forge itself BEFORE the
@@ -369,10 +371,18 @@ pub fn start(program: &str, args: &[String], dir: &Path, env: &[(&str, String)])
         let mut g = Command::new(exe);
         g.arg("--guard").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
         let mut guard = g.spawn().map_err(|e| format!("REFUSED: cannot start the guard of the build ({e})"))?;
-        let mut tree = TreeGuard { tree: guard.id(), guard: Some((guard.stdin.take(), guard)) };
-        c.process_group(tree.tree as i32);
-        match c.spawn() {
-            Ok(child) => Ok((child, tree)),
+        let mut tree = TreeGuard { tree: guard.id(), guard: Some((guard.stdin.take(), guard)), hold: None };
+        let group = tree.tree as i32;
+        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait: true, windows_creation_flags: 0 };
+        let started = admit::run(&req, "nice", |c| {
+            c.args(["-n", "19", program]).args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v))).process_group(group);
+        });
+        match started {
+            Ok(job) => {
+                let (child, hold) = job.into_parts();
+                tree.hold = Some(hold);
+                Ok((child, tree))
+            }
             Err(e) => {
                 tree.release();
                 Err(refused(e))
@@ -381,18 +391,33 @@ pub fn start(program: &str, args: &[String], dir: &Path, env: &[(&str, String)])
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         win::kill_tree_with_me()?;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
-        c.creation_flags(CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS);
-        let child = c.spawn().map_err(refused)?;
+        // The door's job is nested in forge's own (Windows 8+): forge's death still ends the tree.
+        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait: true, windows_creation_flags: CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS };
+        let job = admit::run(&req, program, |c| {
+            c.args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v)));
+        })
+        .map_err(refused)?;
+        let (child, hold) = job.into_parts();
         let tree = child.id();
-        Ok((child, TreeGuard { tree }))
+        Ok((child, TreeGuard { tree, hold: Some(hold) }))
     }
 }
 
 impl TreeGuard {
+    /// The memory ceiling the door gave the build (MB).
+    pub fn ceiling_mb(&self) -> Option<u64> {
+        self.hold.as_ref().map(admit::Hold::max_mb)
+    }
+
+    /// The build reached its memory ceiling (the kernel refused or reclaimed at it), as the door reads it:
+    /// Windows any time, Linux while the build runs (forge asks each watch turn).
+    pub fn hit_ceiling(&self) -> bool {
+        self.hold.as_ref().and_then(admit::Hold::hit_ceiling) == Some(true)
+    }
+
     /// Stops the build's whole tree, and only it.
     pub fn stop(&self) {
         stop_tree(self.tree);
@@ -794,5 +819,29 @@ mod win {
         let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
         // SAFETY: `w` is NUL-terminated; the three outputs are locals.
         (unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut avail, &mut total, &mut free) } != 0).then_some(avail / MB)
+    }
+}
+
+#[cfg(test)]
+mod door_guard {
+    /// `start` (the ONE place a build is born) goes through the memory door on every system, and never spawns
+    /// the build itself. Red on a sabotage: a `.spawn()` of the build or a missing `admit::run`.
+    #[test]
+    fn the_build_is_born_through_the_memory_door_only() {
+        assert_eq!(starts_through_the_door(include_str!("lib.rs")), Ok(()));
+        let sabotaged = include_str!("lib.rs").replacen("let job = admit::run(&req, program,", "let job = c.spawn(program,", 1);
+        assert!(starts_through_the_door(&sabotaged).is_err(), "the guard missed a build spawned outside the door");
+    }
+
+    fn starts_through_the_door(src: &str) -> Result<(), String> {
+        let from = src.find("pub fn start(").ok_or("no start")?;
+        let body = &src[from..from + src[from..].find("\n}\n").ok_or("start never ends")?];
+        let doors = body.matches("admit::run(").count();
+        // The guard (`forge --guard`, Unix) is forge's own helper, not the build: its one spawn is allowed.
+        let spawns = body.matches(".spawn()").count();
+        if doors != 2 || spawns != 1 {
+            return Err(format!("start: {doors} admit::run (2 wanted: Unix and Windows), {spawns} .spawn() (only the guard's)"));
+        }
+        Ok(())
     }
 }
