@@ -829,8 +829,10 @@ mod door_guard {
     #[test]
     fn the_build_is_born_through_the_memory_door_only() {
         assert_eq!(starts_through_the_door(include_str!("lib.rs")), Ok(()));
-        assert_eq!(starts_through_the_door(&include_str!("lib.rs").replace('\n', "\r\n")), Ok(()), "a CRLF checkout");
-        let sabotaged = include_str!("lib.rs").replacen("let job = admit::run(&req, program,", "let job = c.spawn(program,", 1);
+        // The CRLF case is built from LF (on a CRLF checkout, adding \r again would give \r\r\n: red on CI).
+        let lf = include_str!("lib.rs").replace("\r\n", "\n");
+        assert_eq!(starts_through_the_door(&lf.replace('\n', "\r\n")), Ok(()), "a CRLF checkout");
+        let sabotaged = lf.replacen("let job = admit::run(&req, program,", "let job = c.spawn(program,", 1);
         assert!(starts_through_the_door(&sabotaged).is_err(), "the guard missed a build spawned outside the door");
     }
 

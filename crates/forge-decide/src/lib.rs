@@ -192,6 +192,14 @@ pub fn grown_need(known: Option<Need>, ceiling_mb: u64) -> Need {
     Need { per_job_mb: known.map_or(UNMEASURED_JOB_MB, |n| n.per_job_mb).min(whole), whole_mb: whole }
 }
 
+/// The need written after a build that SUCCEEDED: its job peak as measured, but a whole that never goes DOWN.
+/// ⚠️ NEVER the measured whole alone: a small incremental build measures little, the next full build would then
+/// fail at its ceiling and start again, every time (seen 06/12/2026: forge killed at 512 MB, 1024 after).
+pub fn measured_need(known: Option<Need>, measured: Need) -> Need {
+    let whole = measured.whole_mb.max(known.map_or(0, |n| n.whole_mb));
+    Need { per_job_mb: measured.per_job_mb.min(whole), whole_mb: whole }
+}
+
 /// "full avg10" of `/proc/pressure/memory` (kernel Documentation/accounting/psi.rst: lines `some ...` and
 /// `full avg10=X avg60=Y avg300=Z total=N`). `None` when absent or unreadable.
 pub fn psi_full_avg10(text: &str) -> Option<f64> {
@@ -256,6 +264,16 @@ pub const CACHE_MARK: &str = ".forge-fingerprint";
 #[cfg(test)]
 mod ceiling_tests {
     use super::*;
+
+    #[test]
+    fn a_small_build_never_lowers_the_whole() {
+        let grown = Need { per_job_mb: 300, whole_mb: 1_024 };
+        let small = Need { per_job_mb: 200, whole_mb: 250 };
+        assert_eq!(measured_need(Some(grown), small), Need { per_job_mb: 200, whole_mb: 1_024 });
+        assert_eq!(measured_need(None, small), small);
+        let big = Need { per_job_mb: 900, whole_mb: 4_000 };
+        assert_eq!(measured_need(Some(grown), big), big);
+    }
 
     #[test]
     fn ceiling_gives_headroom_and_grows_on_a_hit() {

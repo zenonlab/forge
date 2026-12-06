@@ -534,7 +534,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                     && let Some(per_job_mb) = per_job
                     && (!crowded || known.is_none())
                 {
-                    let need = forge_decide::Need { per_job_mb, whole_mb: whole.max(per_job_mb) };
+                    let need = forge_decide::measured_need(known, forge_decide::Need { per_job_mb, whole_mb: whole.max(per_job_mb) });
                     if Some(need) != known {
                         forge_os::write_need(&s.name, need);
                     }
