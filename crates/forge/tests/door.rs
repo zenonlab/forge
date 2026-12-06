@@ -88,7 +88,8 @@ fn a_measured_build_starts_beside_a_running_one_with_the_jobs_that_fit() {
     let out = String::from_utf8_lossy(&o.stdout);
     assert_eq!(o.status.code(), Some(0), "{}{out}", said(&o));
     assert!(said(&o).contains("beside 1 build(s)"), "{}", said(&o));
-    let jobs: u32 = out.lines().find_map(|l| l.trim().strip_prefix("CARGO_BUILD_JOBS=")).expect(&out).parse().unwrap();
+    // `cmd /c set X` prints `X=value`, `printenv X` the value alone.
+    let jobs: u32 = out.lines().map(|l| l.trim().trim_start_matches("CARGO_BUILD_JOBS=")).find_map(|v| v.parse().ok()).expect(&out);
     assert!(jobs >= 1 && jobs as usize <= forge_os::places(), "the jobs the arbiter gave: {out}");
     let _ = std::fs::remove_dir_all(&d);
 }
