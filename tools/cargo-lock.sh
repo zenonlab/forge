@@ -58,6 +58,9 @@ sed -i -e "s/@JOBS@/$jobs/" -e "s|@FORGE@|$found|" "$tmp"
 chmod 755 "$tmp"
 mv -f "$tmp" /usr/bin/cargo
 [ "$0" = "$self" ] || install -m 755 "$0" "$self"
+# Under WSL the machine's door is Windows' forge.exe: `forge` there MUST be that one too (stack check, scripts).
+# A Linux forge under WSL has no machine file of this machine and another lock (seen 06/12: every check refused).
+case "$found" in *.exe) ln -sf "$found" /usr/local/bin/forge ;; esac
 if [ -d /etc/pacman.d ]; then
   mkdir -p /etc/pacman.d/hooks
   cat > /etc/pacman.d/hooks/forge-cargo-lock.hook <<HOOK

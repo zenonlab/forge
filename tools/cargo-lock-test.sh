@@ -12,6 +12,7 @@ set -u
 fail() { echo "cargo-lock-test: FAILED: $1" >&2; exit 1; }
 forge=$(command -v forge.exe || command -v forge) || fail "forge not on the PATH"
 grep -q forge-cargo-lock /usr/bin/cargo || fail "/usr/bin/cargo is not the wrapper"
+case "$forge" in *.exe) [ "$(readlink -f /usr/local/bin/forge)" = "$(readlink -f "$forge")" ] || fail "under WSL, forge is not $forge (cargo-lock.sh links it)" ;; esac
 cargo --version > /dev/null || fail "the wrapped cargo does not answer"
 d=$(mktemp -d /tmp/cargo-lock-test.XXXXXX); chmod 755 "$d"; mkdir "$d/bin"; mkfifo -m 666 "$d/go" "$d/up"
 # cargo-wait announces itself on a named pipe, then waits: the test reacts to that EVENT (no polling); the

@@ -66,6 +66,9 @@ sleeps on it.
       ones red, nothing found red. Seen red: no exception file => 3 lines on the unequipped repository.
       Wired as a session-start hook of the operator's machine (`--hook`). Not yet seen through a real
       session start (a session launch exceeds the 10 s command ceiling): the next session shows it.
+- [x] Under WSL the door is Windows' forge: `tools/cargo-lock.sh` now links `forge` to the `forge.exe` it
+      measured (06/12: the fleet check found a Linux forge there without a machine file, every check
+      refused). `cargo-lock-test.sh` is red on a stray forge (seen), green after the install.
 - [ ] Windows looks for a program in the caller's own folder first: `stack.exe` run from the build
       folder starts the forge.exe built beside it, which has no machine file (seen 06/12). Installed
       side by side in one folder this is correct; a source-tree run should say which forge it used.
