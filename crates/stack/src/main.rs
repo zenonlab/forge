@@ -4,6 +4,7 @@
 //!   stack check                                                    0 = everything there and green, 1 = said
 //!   stack hook pre-commit | stack hook commit-msg <file>           what the git hooks run
 //!   stack publish <message file>                                   the tree as one public commit (see `publish`)
+//!   stack fleet [--hook] [--exceptions <file>] <folder>...         every Rust repository under the folders (see `fleet`)
 //! What a project carries: `forge.conf` (compiles through forge) or a declared own build; `stack.conf`
 //! (visibility, gates, commit language); `.githooks/pre-commit` running `assay gates --only <gates>`;
 //! `.githooks/commit-msg` refusing a non-English message where declared; `core.hooksPath`; hooks kept LF.
@@ -126,6 +127,21 @@ fn install(args: &[String]) -> Result<i32, String> {
 
 fn check() -> Result<i32, String> {
     let root = repo_root()?;
+    let missing = missing_at(&root, true);
+    if missing.is_empty() {
+        say(&format!("{}: the stack is complete and green", root.display()));
+        return Ok(0);
+    }
+    for m in &missing {
+        say(&format!("MISSING: {m}"));
+    }
+    Ok(1)
+}
+
+/// What the repository at `root` misses (empty = complete and green); `tell` prints its declared notes.
+fn missing_at(root: &Path, tell: bool) -> Vec<String> {
+    let root = root.to_path_buf();
+    let say = |s: &str| if tell { say(s) };
     let mut missing: Vec<String> = Vec::new();
     let conf: Option<StackConf> = match std::fs::read_to_string(root.join("stack.conf")) {
         Err(_) => {
@@ -176,14 +192,62 @@ fn check() -> Result<i32, String> {
     if stack_plan::attributes_with(std::fs::read_to_string(root.join(".gitattributes")).ok().as_deref()).is_some() {
         missing.push(format!(".gitattributes lacks `{}`", stack_plan::ATTRIBUTES_LINE));
     }
-    if missing.is_empty() {
-        say(&format!("{}: the stack is complete and green", root.display()));
+    missing
+}
+
+/// `stack fleet [--exceptions <file>] <folder>...`: every direct child of the folders that is a git
+/// repository tracking a Cargo.toml must have its stack complete and green (`stack check`, gates
+/// included, all repositories at once). The folders and the exception file are given by the caller,
+/// NEVER written here (another machine, another user). Verdict and exception rules: `stack_plan::fleet_verdict`.
+/// `--hook`: for a session-start hook, whose harness reads stdout ONLY on exit 0 (Claude Code, Codex): the
+/// verdict goes to stdout and the exit is 0, red or green, so the agent READS the red instead of losing it.
+fn fleet(args: &[String]) -> Result<i32, String> {
+    let (mut file, mut dirs, mut hook) = (None, Vec::new(), false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--hook" {
+            hook = true;
+        } else if a == "--exceptions" {
+            file = Some(it.next().ok_or("REFUSED: --exceptions needs its file")?);
+        } else {
+            dirs.push(PathBuf::from(a));
+        }
+    }
+    if dirs.is_empty() {
+        return Err("REFUSED: give the folders holding the repositories (stack fleet <folder>...)".into());
+    }
+    let exceptions = match file {
+        Some(f) => stack_plan::parse_fleet_exceptions(&std::fs::read_to_string(f).map_err(|e| format!("REFUSED: {f} unreadable ({e})"))?)?,
+        None => Vec::new(),
+    };
+    let mut repos: Vec<(String, PathBuf)> = Vec::new();
+    for d in &dirs {
+        let mut here: Vec<PathBuf> = std::fs::read_dir(d).map_err(|e| format!("REFUSED: {} unreadable ({e})", d.display()))?.flatten().map(|e| e.path()).collect();
+        here.sort();
+        for p in here {
+            if p.join(".git").exists() && git(&p, &["ls-files", "--", "*Cargo.toml"]).is_some_and(|s| !s.is_empty()) {
+                repos.push((p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), p));
+            }
+        }
+    }
+    let found: Vec<(String, Vec<String>)> = std::thread::scope(|s| {
+        let running: Vec<_> = repos.iter().map(|(n, p)| (n.clone(), s.spawn(move || missing_at(p, false)))).collect();
+        running.into_iter().map(|(n, h)| (n, h.join().unwrap_or_else(|_| vec!["the check panicked".into()]))).collect()
+    });
+    let (red, excepted) = stack_plan::fleet_verdict(&found, &exceptions);
+    let tell = |s: &str| if hook { println!("stack: {s}") } else { say(s) };
+    for e in &excepted {
+        tell(e);
+    }
+    for r in &red {
+        tell(&format!("RED: {r}"));
+    }
+    if red.is_empty() {
+        tell(&format!("fleet: {} Rust repositories, every stack complete and green", found.len()));
         return Ok(0);
     }
-    for m in &missing {
-        say(&format!("MISSING: {m}"));
-    }
-    Ok(1)
+    tell("fleet RED: fix each line at its source (`stack install`, `stack check` in that repository), or add a typed exception line");
+    Ok(if hook { 0 } else { 1 })
 }
 
 fn hook(args: &[String]) -> Result<i32, String> {
@@ -305,7 +369,8 @@ fn main() {
         Some("check") => check(),
         Some("hook") => hook(&args[1..]),
         Some("publish") => publish(&args[1..]),
-        _ => Err("usage: stack install --public|--private [--build-own <reason>] | stack check | stack hook <pre-commit|commit-msg file> | stack publish <message file>".into()),
+        Some("fleet") => fleet(&args[1..]),
+        _ => Err("usage: stack install --public|--private [--build-own <reason>] | stack check | stack hook <pre-commit|commit-msg file> | stack publish <message file> | stack fleet [--hook] [--exceptions <file>] <folder>...".into()),
     };
     std::process::exit(match r {
         Ok(c) => c,

@@ -47,8 +47,28 @@ sleeps on it.
       freed 86 ms after kill -9, shared root/user; red when the pipe is closed early). Time per wrapped cargo:
       240 ms (PowerShell holder) -> 108 ms -> 44 ms (forge's place measured at install, not searched on the
       Windows PATH each call: 70 ms). CI job `cargo-lock` proves it on native Linux.
+- [x] Native Linux (06/12): machine key `linux` (F14, `none` = directly) and `{linux}` in project values, so
+      arch-config's ONE forge.conf builds under Windows (`wsl -d archlinux -u root --`) and on the OS. Proof:
+      Windows 3.9 s; WSL with a native machine file 3.0 s; the bench VM (real Arch, user, forge installed by
+      arch-config/outils/poser-forge.sh: forge + stack + machine file + cargo wrapper, 22 ms per cargo) built
+      a coquille crate through the same forge.conf, code 0. Found and fixed there: the user could not mount the
+      build zone (fstab line at install now) nor remount it each call, and mold was missing from the OS list.
+      CI warnings are refusals on every system (`-D warnings`: an unused_mut seen only on Linux).
+- [ ] Nekora's dev server (`outils/serveur-dev.sh`) still runs a bare cargo there: give it forge (one
+      `forge-machine.conf` + `cargo install --git`) and call `forge` instead. Nekora itself builds through
+      native Linux forge (nekora-consignes, 5.2 s, 06/12).
+- [ ] The whole coquille through forge in the bench VM: not done (2 GB, Slint tree > its memory, same
+      measure as the fake PC bench); proven at the first real startup on E:.
 
 ## 3. Guards (fail-closed, seen red on a sabotage)
+- [x] Fleet guard (06/12): `stack fleet` checks every Rust repository under the folders given, in
+      parallel (8 repositories, gates included, 1.5 s on Windows); typed exceptions (`protection`), dead
+      ones red, nothing found red. Seen red: no exception file => 3 lines on the unequipped repository.
+      Wired as a session-start hook of the operator's machine (`--hook`). Not yet seen through a real
+      session start (a session launch exceeds the 10 s command ceiling): the next session shows it.
+- [ ] Windows looks for a program in the caller's own folder first: `stack.exe` run from the build
+      folder starts the forge.exe built beside it, which has no machine file (seen 06/12). Installed
+      side by side in one folder this is correct; a source-tree run should say which forge it used.
 - [ ] A cargo build outside forge refused (Rust hook beside pretool-watch-guard in ctxroute-policies,
       replacing the Node garde-compilation-c for cargo; msbuild/npm stay declared out of scope).
 - [ ] Anti-copy: no compile-in-ram script left in any project.

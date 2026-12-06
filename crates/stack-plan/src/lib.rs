@@ -214,9 +214,95 @@ pub fn initial_conf(public: bool, clean: &[&str], dirty: &[(&str, usize)], build
     )
 }
 
+/// The ONLY reasons a fleet repository may stay without a complete, green stack (closed list).
+/// `protection`: a protective guard whose owner must say yes before anything is placed in it.
+pub const FLEET_EXCEPTION_TYPES: [&str; 1] = ["protection"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FleetException {
+    /// The repository's folder name.
+    pub repo: String,
+    pub kind: String,
+    pub reason: String,
+}
+
+/// Parses the fleet exception file: `<repository folder> <type> <reason>` per line, `#` comments.
+/// An unknown type, a missing reason or a repository named twice is REFUSED, never skipped.
+pub fn parse_fleet_exceptions(text: &str) -> Result<Vec<FleetException>, String> {
+    let mut out: Vec<FleetException> = Vec::new();
+    for (n, raw) in text.lines().enumerate() {
+        let l = raw.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let mut it = l.splitn(3, char::is_whitespace);
+        let (repo, kind, reason) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or("").trim());
+        if !FLEET_EXCEPTION_TYPES.contains(&kind) {
+            return Err(format!("REFUSED: exception line {}: type `{kind}` is not one of {FLEET_EXCEPTION_TYPES:?}", n + 1));
+        }
+        if reason.is_empty() {
+            return Err(format!("REFUSED: exception line {}: `{repo}` has no reason", n + 1));
+        }
+        if out.iter().any(|e| e.repo == repo) {
+            return Err(format!("REFUSED: exception line {}: `{repo}` is named twice", n + 1));
+        }
+        out.push(FleetException { repo: repo.into(), kind: kind.into(), reason: reason.into() });
+    }
+    Ok(out)
+}
+
+/// The fleet verdict. `found`: every Rust repository met (folder name, what it misses; empty = complete
+/// and green). Returns (red lines, excepted lines). RED: a repository missing something without an
+/// exception; an exception for a repository that is complete (dead) or was not found (dead); a folder name
+/// met twice under an exception (ambiguous); and NO Rust repository at all (a check that measured nothing).
+pub fn fleet_verdict(found: &[(String, Vec<String>)], exceptions: &[FleetException]) -> (Vec<String>, Vec<String>) {
+    let (mut red, mut excepted) = (Vec::new(), Vec::new());
+    if found.is_empty() {
+        red.push("no Rust repository found under the folders given: the check measured nothing".to_string());
+    }
+    for (repo, missing) in found {
+        match exceptions.iter().find(|e| &e.repo == repo) {
+            Some(_) if found.iter().filter(|(r, _)| r == repo).count() > 1 => red.push(format!("{repo}: two repositories carry this name, the exception cannot tell which")),
+            Some(e) if missing.is_empty() => red.push(format!("{repo}: dead exception ({}: {}): the repository is complete, remove the line", e.kind, e.reason)),
+            Some(e) => excepted.push(format!("{repo}: excepted ({}: {}), missing {}", e.kind, e.reason, missing.join("; "))),
+            None => red.extend(missing.iter().map(|m| format!("{repo}: {m}"))),
+        }
+    }
+    for e in exceptions {
+        if !found.iter().any(|(r, _)| r == &e.repo) {
+            red.push(format!("{}: dead exception ({}): no Rust repository of that name was found", e.repo, e.kind));
+        }
+    }
+    (red, excepted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fleet_exceptions_are_typed_reasoned_and_unique() {
+        let ok = parse_fleet_exceptions("# fleet\n\nguard protection its owner says yes first\n").unwrap();
+        assert_eq!(ok, vec![FleetException { repo: "guard".into(), kind: "protection".into(), reason: "its owner says yes first".into() }]);
+        assert!(parse_fleet_exceptions("guard later because\n").unwrap_err().contains("not one of"));
+        assert!(parse_fleet_exceptions("guard protection\n").unwrap_err().contains("no reason"));
+        assert!(parse_fleet_exceptions("a protection x\na protection y\n").unwrap_err().contains("twice"));
+    }
+
+    #[test]
+    fn the_fleet_is_red_on_a_gap_a_dead_exception_and_an_empty_measure() {
+        let ex = |r: &str| FleetException { repo: r.into(), kind: "protection".into(), reason: "why".into() };
+        let found = vec![("a".to_string(), vec![]), ("b".to_string(), vec!["stack.conf".to_string()]), ("g".to_string(), vec!["stack.conf".to_string()])];
+        let (red, excepted) = fleet_verdict(&found, &[ex("g")]);
+        assert_eq!(red, vec!["b: stack.conf".to_string()]);
+        assert_eq!(excepted.len(), 1);
+        let (red, _) = fleet_verdict(&found, &[ex("a"), ex("gone"), ex("g")]);
+        assert!(red.iter().any(|l| l.starts_with("a: dead exception")) && red.iter().any(|l| l.starts_with("gone: dead exception")), "{red:?}");
+        assert!(fleet_verdict(&[], &[]).0[0].contains("measured nothing"));
+        let twice = vec![("g".to_string(), vec!["x".to_string()]), ("g".to_string(), vec![])];
+        assert!(fleet_verdict(&twice, &[ex("g")]).0.iter().any(|l| l.contains("two repositories")));
+        assert!(fleet_verdict(&found[..1], &[]).0.is_empty());
+    }
 
     #[test]
     fn base64_matches_the_standard_vectors_and_the_header_form() {

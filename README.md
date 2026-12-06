@@ -83,11 +83,16 @@ Then write `forge-machine.conf` beside the forge executable (keys below) for thi
 ## stack: what every Rust project carries
     stack install --public | --private [--build-own "<reason>"]   once, in a new Rust project
     stack check                                                   red while a piece is missing
+    stack fleet [--hook] [--exceptions <file>] <folder>...        every Rust repository under the folders
 `stack.conf` (closed keys) declares visibility, the shared gates (`assay gates`) run before every commit,
 the commit language and the build (forge, or a declared own script). A public project carries every gate
 and English commits; a private one writes the reason of each gate it leaves out. The install is
 idempotent: it merges one line into `.githooks/pre-commit` and `commit-msg`, sets `core.hooksPath` and
 keeps the hooks LF (`.gitattributes`).
+`stack fleet` runs `stack check` on every git repository tracking a Cargo.toml directly under the folders,
+all at once: red on a gap, on an exception for a complete or missing repository, and when it found none.
+Exceptions: `<repository folder> protection <reason>` per line. `--hook` prints to stdout and exits 0,
+for a session-start hook whose harness reads stdout only then.
 
 Zero external crates. `forge.conf` here makes forge build itself. Contract: `CONTRACT.md`.
 Work list: `BACKLOG.md`.
