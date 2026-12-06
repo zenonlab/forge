@@ -38,6 +38,7 @@ scripts forge replaced: their callers kept working unchanged.
 | `evict-root` | folder of every project's build directory, or `none` (never evict) |
 | `runner` | command started INSTEAD of cargo, the cargo arguments appended (words split on spaces), or `none` |
 | `make-room` | commands that give memory back, `;` between them, tried in order under a floor, or `none` |
+| `bring-drive` | command that brings the build drive back when it is gone (a RAM disk the OS took away), run only while memory is above the floors, or `none` (refused) |
 | `linux` | how this machine runs a Linux command: `none` (directly) or a prefix (`wsl -d archlinux -u root --`); `{linux}` in any value is replaced by it |
 
 `runner` is for a build that runs elsewhere (a WSL distribution, a container) while the floors that

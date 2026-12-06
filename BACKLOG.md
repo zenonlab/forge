@@ -41,9 +41,9 @@ sleeps on it.
 - [x] Case 3 on native Linux (06/12, same machine): forge building on 1 job, nekora beside it, then an eater
       of available memory minus 180 MB: the youngest (nekora) gave way 6.3 s after the eater started, three
       times (6 -> 3 -> 1 job), then both ended with code 0 (nekora 16.9 s).
-- [ ] The RAM drive gone (Windows removed R: under memory exhaustion, 06/12 17:26): forge refuses (4) and a
-      human puts it back through the admin door. Machine key naming the command that brings the drive back,
-      run by forge once the memory left is over the reserve again (never while the machine is short).
+- [x] The RAM drive gone (Windows removed R: under memory exhaustion, 06/12 17:26): machine key `bring-drive`,
+      run only while memory is above the floors, then the drive checked again (test red on a sabotage). On
+      the PC, R: removed by hand then one `forge build`: brought back without admin rights, code 0 in 2.9 s.
 - [x] Alone on 1 job, the coquille was cut on the VM at PSI full avg10 1.1 % with 1 399 MB left (182 s in):
       a cut now needs the reserve eaten or 60 % held 30 s (systemd-oomd's defaults, test red then green).
 - [x] A never-measured build started with every core and froze the 2 GB VM before the first watch turn:

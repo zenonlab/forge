@@ -19,7 +19,7 @@ fn scratch(tag: &str) -> PathBuf {
 
 fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
     let text = format!(
-        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\nrunner none\nmake-room none\nlinux none\n",
+        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\nrunner none\nmake-room none\nbring-drive none\nlinux none\n",
         project(lock),
         target.display(),
         dir.join("tmp").display()
@@ -111,6 +111,26 @@ fn a_missing_drive_is_refused_by_name() {
     let o = forge(&d, &["build"], &[]);
     assert_eq!(o.status.code(), Some(4), "{}", said(&o));
     assert!(said(&o).contains(&format!("REFUSED: drive {free}:\\ of {} does not exist", target.display())), "{}", said(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_missing_drive_is_brought_back_by_the_machine_command_only_when_memory_allows() {
+    let d = scratch("bring");
+    let free = ('D'..='Z').rev().find(|l| !Path::new(&format!("{l}:\\")).exists()).expect("a free drive letter");
+    let target = PathBuf::from(format!("{free}:\\cargo-target\\door"));
+    let mark = d.join("brought");
+    conf(&d, &target, &lock_name("bring"), &format!("bring-drive cmd /c mkdir {}", mark.display()));
+    // Memory short (the reason Windows took the drive away): never brought back, named.
+    let o = forge(&d, &["build"], &[("FORGE_FLOOR_RAM_MB", "999999999")]);
+    assert_eq!(o.status.code(), Some(4), "{}", said(&o));
+    assert!(!mark.exists() && said(&o).contains("not brought back while memory is short"), "{}", said(&o));
+    // Memory there: the command runs, then the drive is checked again (still missing here: refused).
+    let o = forge(&d, &["build"], &[]);
+    assert_eq!(o.status.code(), Some(4), "{}", said(&o));
+    assert!(mark.is_dir(), "bring-drive never ran: {}", said(&o));
+    assert!(said(&o).contains("bring-drive: ") && said(&o).contains("still does not exist"), "{}", said(&o));
     let _ = std::fs::remove_dir_all(&d);
 }
 

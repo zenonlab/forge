@@ -28,7 +28,10 @@ changing its clause in the same commit.
   `forge-decide::a_lone_build_is_cut_only_where_the_os_own_killer_would_act`,
   `forge-decide::pressure_is_what_the_kernel_says_never_a_guess`; the wiring: measured (README, Memory).
 - F3. A build drive that does not exist = "REFUSED: drive <root> of <target> does not exist", 4.
-  Test: `door::a_missing_drive_is_refused_by_name` (Windows).
+  Test: `door::a_missing_drive_is_refused_by_name` (Windows). With `bring-drive` set: memory short = never
+  run, refused (4) "not brought back while memory is short"; else run, its line printed, the drive checked
+  again ("still does not exist after bring-drive", 4). Test:
+  `door::a_missing_drive_is_brought_back_by_the_machine_command_only_when_memory_allows` (Windows).
 - F4. cargo runs in `workdir` with CARGO_TARGET_DIR, TEMP, TMP and TMPDIR set; its exit code passes
   through. Proven by every project's build (journal lines `cargo ... => <code>`).
 - F5. Over `budget-s`: cargo's own process tree is stopped (Windows `taskkill /T`, Unix its process

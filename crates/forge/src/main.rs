@@ -289,11 +289,35 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
     let work = base.join(&s.workdir);
     let target = PathBuf::from(&s.target);
     let temp = PathBuf::from(&s.temp);
-    // A RAM disk not mounted (machine just started, RamDyn down) is refused by name: never a build that
-    // would create the folders elsewhere.
-    if let Some(drive) = target.ancestors().last().filter(|d| !d.as_os_str().is_empty() && !d.exists()) {
-        say(&format!("REFUSED: drive {} of {} does not exist", drive.display(), target.display()));
-        return REFUSED;
+    // A RAM disk not mounted (machine just started, or the OS took it away under memory exhaustion) is brought
+    // back by the machine's own command (`bring-drive`), then checked again; never a build that would create
+    // the folders elsewhere. WARNING: NEVER bring it back while memory is short: the OS removed it to give
+    // that memory back (06/12/2026, Windows "virtual memory low"), and the build would take it again anyway.
+    let missing = || target.ancestors().last().filter(|d| !d.as_os_str().is_empty() && !d.exists()).map(Path::to_path_buf);
+    if let Some(drive) = missing() {
+        let short = forge_decide::crossed(forge_os::reading(&work), forge_decide::Floors { disk_mb: 0, ..floors(s) });
+        match (&s.bring_drive, short) {
+            (Some(_), Some(c)) => {
+                say(&format!("REFUSED: drive {} of {} does not exist, not brought back while memory is short ({c})", drive.display(), target.display()));
+                return REFUSED;
+            }
+            (Some(cmd), None) => {
+                let m = match forge_os::run(cmd, &work) {
+                    Ok(c) => format!("bring-drive: {} => {c}", cmd.join(" ")),
+                    Err(e) => format!("bring-drive: {} => {e}", cmd.join(" ")),
+                };
+                say(&m);
+                if missing().is_some() {
+                    say(&format!("REFUSED: drive {} of {} still does not exist after bring-drive", drive.display(), target.display()));
+                    return REFUSED;
+                }
+                journal(s, &m);
+            }
+            (None, _) => {
+                say(&format!("REFUSED: drive {} of {} does not exist", drive.display(), target.display()));
+                return REFUSED;
+            }
+        }
     }
     if let Err(e) = std::fs::create_dir_all(&target).and_then(|_| std::fs::create_dir_all(&temp)) {
         say(&format!("REFUSED: cannot create {} or {} ({e})", target.display(), temp.display()));
