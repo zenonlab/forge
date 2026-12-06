@@ -24,14 +24,23 @@ sleeps on it.
 - [ ] F9 cache: restore into an empty target, rewrite only on a fingerprint change (door test).
 - [ ] Cut during a build (7) and "a give-back turn never cuts": needs a floor crossed mid-build (fake
       reading through FORGE_* or a pure watch-step function in forge-decide, then tested).
-- [ ] macOS: run the tests there (CI probe); Linux proven in WSL Arch (above).
+- [x] macOS: the public CI (.github/workflows/test.yml) runs every test on Linux, macOS and Windows: green (06/12, run 47647893088).
 
 ## 2. Move the remaining projects (one commit each, its own proof: a real build + its guards)
-- [ ] arch-config coquille (compiler.ps1 / compiler.sh / chantier.sh / couverture-zone.sh): read WSL's
-      /usr/bin/cargo wrapper first; its plug-ins below become forge.conf options; guards 12, 23, 64, 78,
-      84, 88, 99 rewritten to judge forge.
-- [ ] nekora (compiler-en-ram.ps1, chantiers.json): per-program ceilings and budgets, voice libraries,
-      robocopy /MIR cache = forge's cache; guard les_plafonds_de_chantier_ne_montent_pas kept.
+- [ ] arch-config coquille. MEASURED 06/12 (read compiler.ps1, compiler.sh): moving it as first written
+      would LOSE a guard. cargo runs inside WSL while the floors that matter are the Windows host's (R:
+      free, RAM, commit) and the room is made by host-side steps (VM idle-stop, WSL cache drop). forge run
+      inside WSL reads WSL's memory only; forge run on Windows cannot run cargo. Design to build, in order:
+      (a) a `runner` key: forge launches this command instead of cargo (here: wsl ... sh outils/compiler.sh),
+      keeping its Windows floors, lock, budget and eviction; (b) lock handed down: the WSL /usr/bin/cargo
+      wrapper takes the SAME kernel mutex, so forge must pass "held by my parent" (env) or it deadlocks;
+      (c) a `make-room` key: commands forge runs before cutting (vm-idle-stop.sh short, drop caches),
+      replacing compiler.ps1's watcher job. compiler.sh stays the inner door (zone, mold, coverage, in-zone
+      eviction, ceiling), identical on the native OS, which has no host and never calls forge. Then guards
+      12, 23, 64, 78, 84, 88, 99 re-read and rewritten to judge forge; each seen red.
+- [x] nekora (06/12, 830d001): compiler-en-ram.ps1 builds through forge (FORGE_<KEY> per program from
+      chantiers.json) and keeps only the delivery (weight, idle memory, voice); its D: copies migrated.
+      Guard les_plafonds_de_chantier_ne_montent_pas kept.
 - [ ] Unify the exit codes of the coquille (6 refused at floors, 7 cut, 8 mold, 9 zone, 10 coverage) with
       forge's table, its callers updated in the same commit.
 
@@ -50,8 +59,9 @@ sleeps on it.
 ## 5. stack follow-ups
 - [x] forge public (operator's decision, 06/12): every gate, English commits, MIT; the hooks' install hint is
       `cargo install --git <URL> stack`; an older hook line is replaced in place, never doubled (test).
-- [ ] One publishing door: assay's tools/publish.sh (tree only, publishing identity, gates on tree and
-      message) becomes `stack publish`, used by forge, assay and ctxroute-rs; no per-repository copy.
+- [x] One publishing door (06/12): `stack publish` (tree only, publishing identity, gates on tree and
+      message, token never in argv) publishes forge and assay; assay's publish.sh removed. ctxroute-rs never
+      publishes main: its ci-probe.sh pushes probe branches (another contract, kept).
 - [ ] Duplicate English commit checks: assay's and ctxroute-policies' own commit-msg lines run beside the
       stack's; keep one door (stack) once its detector is proven as strict on their corpora.
 - [ ] A fleet guard: every Rust repository under Desktop has a stack.conf and `stack check` green.
