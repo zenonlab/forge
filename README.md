@@ -39,6 +39,7 @@ scripts forge replaced: their callers kept working unchanged.
 | `runner` | command started INSTEAD of cargo, the cargo arguments appended (words split on spaces), or `none` |
 | `make-room` | commands that give memory back, `;` between them, tried in order under a floor, or `none` |
 | `bring-drive` | command that brings the build drive back when it is gone (a RAM disk the OS took away), run only while memory is above the floors, or `none` (refused) |
+| `ceiling-exit` | exit code by which the runner says the build hit the memory door's ceiling out of forge's sight (a WSL runner applies `ADMIT_CEILING_MB` in its own scope): the need grows and the build starts again; or `none` |
 | `linux` | how this machine runs a Linux command: `none` (directly) or a prefix (`wsl -d archlinux -u root --`); `{linux}` in any value is replaced by it |
 
 `runner` is for a build that runs elsewhere (a WSL distribution, a container) while the floors that

@@ -505,7 +505,8 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // and it starts again (the door decides whether the machine holds the bigger ceiling, else REFUSED).
         hit |= guard.hit_ceiling();
         let turn = match turn {
-            Ok(code) if code != 0 && hit => {
+            // The runner's own word counts too (`ceiling-exit`): a WSL build is killed in its scope, out of sight.
+            Ok(code) if code != 0 && (hit || s.ceiling_exit == Some(code)) => {
                 let at = guard.ceiling_mb().unwrap_or(adm.ceiling.1);
                 let grown = forge_decide::grown_need(forge_os::read_need(&s.name), at);
                 forge_os::write_need(&s.name, grown);

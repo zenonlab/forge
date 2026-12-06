@@ -75,6 +75,9 @@ changing its clause in the same commit.
   left covers every running job's ceiling, the reserved processes, its own ceiling (forge_decide::ceiling,
   sized under the door's lock) and the floor; it waits while others run; refused = exit 4 « REFUSED by the
   memory door »; held under that ceiling by the kernel. A build that fails AT its ceiling grows its need and
-  starts again. Tests: `door::the_memory_door_refuses_a_build_the_machine_cannot_hold`,
+  starts again; so does a runner that exits with its `ceiling-exit` code (it applied `ADMIT_CEILING_MB` where
+  forge's kernel ceiling cannot see, e.g. a WSL scope). A successful build never lowers the whole need
+  (`forge_decide::measured_need`). Tests: `door::the_memory_door_refuses_a_build_the_machine_cannot_hold`,
   `door::a_build_that_hits_its_memory_ceiling_grows_its_need_and_starts_again`,
+  `door::a_runner_that_says_it_hit_its_ceiling_grows_its_need_and_starts_again`,
   `forge-os::door_guard::the_build_is_born_through_the_memory_door_only`.

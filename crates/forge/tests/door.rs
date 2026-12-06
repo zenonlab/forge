@@ -20,7 +20,7 @@ fn scratch(tag: &str) -> PathBuf {
 
 fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
     let text = format!(
-        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\nrunner none\nmake-room none\nbring-drive none\nlinux none\n",
+        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\n",
         project(lock),
         target.display(),
         dir.join("tmp").display()
@@ -190,6 +190,15 @@ const ROLE: &str = "FORGE_TEST_ROLE";
 /// Not a test of its own: the body a runner runs (`<this binary> --exact --quiet eater`). Without a role: nothing.
 #[test]
 fn eater() {
+    // `once:<file>`: the runner says « hit my ceiling » (exit 12) the first time, then succeeds.
+    if let Ok(r) = std::env::var(ROLE)
+        && let Some(mark) = r.strip_prefix("once:")
+        && std::fs::write(mark, "").is_ok()
+        && std::fs::metadata(format!("{mark}.again")).is_err()
+    {
+        std::fs::write(format!("{mark}.again"), "").unwrap();
+        std::process::exit(12);
+    }
     if let Ok(r) = std::env::var(ROLE)
         && let Some(mb) = r.strip_prefix("eat:")
     {
@@ -234,6 +243,22 @@ fn a_build_that_hits_its_memory_ceiling_grows_its_need_and_starts_again() {
     let o = forge(&d, &["eater"], &[(ROLE, "eat:700")]);
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     assert!(said(&o).contains("OVER ITS MEMORY CEILING: cargo failed at the 600 MB the door gave it; its need is now 1200 MB"), "{}", said(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A runner that applies the ceiling out of forge's sight (WSL) says it hit it by `ceiling-exit`: the need
+/// grows and the build starts again, as on a hit forge sees itself. Every system.
+#[test]
+fn a_runner_that_says_it_hit_its_ceiling_grows_its_need_and_starts_again() {
+    let d = scratch("said");
+    let lock = lock_name("said");
+    let me = std::env::current_exe().unwrap();
+    conf(&d, &d.join("target"), &lock, &format!("runner {} --exact --quiet\nceiling-exit 12", me.display()));
+    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 300, whole_mb: 300 });
+    let mark = d.join("said");
+    let o = forge(&d, &["eater"], &[(ROLE, &format!("once:{}", mark.display()))]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert!(said(&o).contains("its need is now 1200 MB, it starts again"), "{}", said(&o));
     let _ = std::fs::remove_dir_all(&d);
 }
 

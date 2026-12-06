@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 /// Every key forge reads, in the order a project file is written.
-pub const KEYS: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "ceiling-mb", "cache", "evict-root", "runner", "make-room", "bring-drive", "linux"];
+pub const KEYS: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "ceiling-mb", "cache", "evict-root", "runner", "make-room", "bring-drive", "linux", "ceiling-exit"];
 
 /// A project's settings, read whole before anything runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +45,10 @@ pub struct Settings {
     /// Commands that give memory back, tried in order when a floor is crossed and nothing idle is left to
     /// evict (`;` between commands, words split on spaces). Empty = none. forge measures again after each.
     pub make_room: Vec<Vec<String>>,
+    /// The exit code by which the RUNNER says the build hit the memory door's ceiling where forge's own kernel
+    /// ceiling cannot see it (a WSL runner applies `ADMIT_CEILING_MB` in its own scope). `None` = only the
+    /// door's own ceiling counts. On that code the need grows and the build starts again, as on a hit.
+    pub ceiling_exit: Option<i32>,
     /// The command that brings the build drive back when it is gone (a RAM disk the OS took away under memory
     /// exhaustion, a machine just started), words split on spaces. `None` = a missing drive is refused.
     /// A MACHINE key: only the machine knows how its drive comes back (Windows: the RAM disk's admin door).
@@ -142,6 +146,9 @@ pub fn parse(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<String>)
             Some(v) => v.split(';').map(|c| words("make-room", c)).collect::<Result<_, _>>()?,
         },
         bring_drive: opt("bring-drive")?.map(|v| words("bring-drive", &v)).transpose()?,
+        ceiling_exit: opt("ceiling-exit")?
+            .map(|v| v.parse::<i32>().map_err(|_| "REFUSED: forge.conf: \"ceiling-exit\" must be an exit code or none".to_string()))
+            .transpose()?,
     })
 }
 
@@ -149,7 +156,14 @@ pub fn parse(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<String>)
 mod tests {
     use super::*;
 
-    const FULL: &str = "name p\nworkdir .\ntarget R:\\cargo-target\\p # build\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nrunner none\nmake-room none\nbring-drive none\nlinux none\n";
+    const FULL: &str = "name p\nworkdir .\ntarget R:\\cargo-target\\p # build\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\n";
+
+    #[test]
+    fn ceiling_exit_is_a_code_or_none() {
+        assert_eq!(parse(FULL, "", &no_env).unwrap().ceiling_exit, None);
+        assert_eq!(parse(&FULL.replace("ceiling-exit none", "ceiling-exit 12"), "", &no_env).unwrap().ceiling_exit, Some(12));
+        assert!(parse(&FULL.replace("ceiling-exit none", "ceiling-exit x"), "", &no_env).unwrap_err().contains("exit code"));
+    }
 
     #[test]
     fn runner_and_make_room_split_into_commands_and_words() {
@@ -217,7 +231,7 @@ mod tests {
 
     #[test]
     fn the_machine_file_places_every_project_and_the_project_wins() {
-        let machine = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nbudget-s 40\nrunner none\nmake-room none\nbring-drive none\nlinux none\n";
+        let machine = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nbudget-s 40\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\n";
         let s = parse("name abc\nworkdir rs\nbudget-s 90\n", machine, &no_env).unwrap();
         assert_eq!((s.target.as_str(), s.workdir.as_str(), s.budget_s), ("R:\\cargo-target\\abc", "rs", 90));
         assert!(parse("name a/b\nworkdir .\n", machine, &no_env).unwrap_err().contains("names a folder"));
