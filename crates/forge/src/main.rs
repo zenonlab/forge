@@ -42,7 +42,7 @@ fn machine_file() -> Result<(String, Option<String>), String> {
     })
 }
 
-/// `forge --hold-lock`: takes the machine lock (waiting for it), prints `HELD`, keeps it until its standard
+/// `forge --hold-lock`: takes the machine lock (waiting for it), prints `HELD <jobs>`, keeps it until its standard
 /// input closes, then releases it. For a build forge does not start itself: WSL's cargo wrapper
 /// (tools/wsl-cargo-lock.sh) runs it as a coprocess, so the lock dies with the wrapper, even killed.
 /// ⚠️ LOCK HANDED DOWN: when FORGE_LOCK_HELD names this lock, a forge up the tree holds it for this build;
@@ -81,7 +81,12 @@ fn hold_lock() -> i32 {
             }
         }
     };
-    println!("{}", if place.is_some() { "HELD" } else { "HELD (by forge)" });
+    // `HELD <jobs>`: the jobs the ARBITER gives this cargo (the wrapper runs it with them, never a number fixed
+    // at install). `HELD (by forge)`: the forge up the tree already handed its CARGO_BUILD_JOBS down.
+    match &place {
+        Some(a) => println!("HELD {}", a.jobs),
+        None => println!("HELD (by forge)"),
+    }
     use std::io::{Read, Write};
     let _ = std::io::stdout().flush();
     let _ = std::io::stdin().read_to_end(&mut Vec::new());

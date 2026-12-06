@@ -56,7 +56,7 @@ script) takes a build place through `forge --hold-lock` (`forge.exe` first under
 shared with every build of the PC), and holds it until the last process of the build is gone, killed
 included. Its need is unknown to forge, so it runs ALONE: it waits for the builds running, and the others
 wait for it. No forge = refused with 4, never run outside the arbiter. A pacman hook reinstalls it after a rust
-upgrade; `CARGO_LOCK_JOBS` caps the jobs (default 4). `sudo sh tools/cargo-lock-test.sh <user>` proves it on
+upgrade. Its jobs are the arbiter's (`HELD <jobs>`: what the memory left allows), never a fixed number. `sudo sh tools/cargo-lock-test.sh <user>` proves it on
 the machine (held while cargo runs, freed on kill, shared between users); the CI runs both on Linux.
 
 ## Memory: as many builds at once as the machine holds, never more

@@ -37,8 +37,11 @@ sleeps on it.
 ## 0. Arbiter, still open (06/12)
 - [ ] Bench VM (2 GB, no swap), measured: the coquille's first build (never measured) started on 4 jobs,
       gave way 4 -> 2 -> 1 and was cut (7) in 58 s, SSH unreachable meanwhile; its build zone is a tmpfs
-      (690 MB of RAM on that VM). To finish: the coquille's need at 1 job on that VM (build on disk), then
-      the zone's place decided by the machine (tmpfs only where RAM allows), the coquille built there.
+      (690 MB of RAM on that VM). Done since: the coquille built ALONE on that VM, no swap, desktop
+      stopped, target on disk, runner none: code 0 at 1 job, need measured 791 MB (over 3 turns, cargo
+      keeping its crates; a user unit died with its SSH session, the bench now runs a system unit).
+      Still open: one uninterrupted build from empty, the desktop running, and the zone's place decided by
+      the machine (tmpfs only where RAM allows), the coquille built there through compiler.sh.
 - [x] Alone on 1 job, the coquille was cut on the VM at PSI full avg10 1.1 % with 1 399 MB left (182 s in):
       a cut now needs the reserve eaten or 60 % held 30 s (systemd-oomd's defaults, test red then green).
 - [x] A never-measured build started with every core and froze the 2 GB VM before the first watch turn:

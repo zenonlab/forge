@@ -226,15 +226,26 @@ fn first_line(c: &mut std::process::Child) -> String {
     l.trim().to_string()
 }
 
+/// ⚠️ Unknown memory = no room: every build alone on 1 job, and one waiting beside another waits for ever
+/// (CI macOS, 06/12/2026: /proc/meminfo absent, the side-by-side test hung). Every supported OS MUST say it.
+#[test]
+fn memory_is_known_on_every_supported_os() {
+    let left = forge_os::memory_left(forge_os::reading(&std::env::temp_dir()));
+    assert!(left.is_some_and(|m| m > 0), "memory left unknown on this OS ({left:?}): the arbiter would have no room");
+}
+
 #[test]
 fn hold_lock_holds_until_stdin_closes_and_believes_a_claim_only_while_held() {
     let d = scratch("hold");
     let lock = lock_name("hold");
     std::fs::write(d.join("machine.conf"), format!("lock {lock}\n")).unwrap();
     let mut holder = hold(&d, None, std::process::Stdio::piped());
-    assert_eq!(first_line(&mut holder), "HELD");
+    let said = first_line(&mut holder);
     let held = forge_os::running(&lock, None);
     assert_eq!(held.len(), 1, "a place must be held while stdin is open");
+    // The wrapper runs cargo with the jobs the arbiter gave, read from this line (never a fixed number).
+    assert_eq!(said, format!("HELD {}", held[0].jobs), "HELD names the jobs of the place taken");
+    assert!(held[0].jobs >= 1);
     let place = forge_os::place_name(&lock, held[0].index);
     // A child of the holder: told the place is held, it must NOT wait (deadlock) and must not take another.
     let mut child = hold(&d, Some(&place), std::process::Stdio::null());
@@ -245,7 +256,7 @@ fn hold_lock_holds_until_stdin_closes_and_believes_a_claim_only_while_held() {
     assert!(forge_os::running(&lock, None).is_empty(), "stdin closed: the place must be released");
     // A stale claim (nobody holds that place) is not believed: a place is taken.
     let mut stale = hold(&d, Some(&place), std::process::Stdio::piped());
-    assert_eq!(first_line(&mut stale), "HELD");
+    assert!(first_line(&mut stale).starts_with("HELD "), "a stale claim takes a place of its own");
     assert_eq!(forge_os::running(&lock, None).len(), 1, "a stale claim must still take a place");
     drop(stale.stdin.take());
     assert_eq!(stale.wait().unwrap().code(), Some(0));

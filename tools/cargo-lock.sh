@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs the cargo wrapper of a Linux system: ONE build at a time on the machine, under forge's machine lock.
-# Run as root: sh tools/cargo-lock.sh            (CARGO_LOCK_JOBS=N to cap the jobs of a build; default 4)
+# Run as root: sh tools/cargo-lock.sh            (the jobs of each build: forge's memory arbiter)
 # Why: builds started at once exhaust the machine's memory (measured on the author's PC: 5 builds at once,
 # 3 GB free of 32, frozen until a reboot). forge serialises the builds it starts; this wrapper puts a plain
 # `cargo` (an agent, an editor, a script) under the SAME lock.
@@ -19,8 +19,6 @@
 set -e
 self=/usr/local/sbin/forge-cargo-lock
 marker=forge-cargo-lock
-jobs=${CARGO_LOCK_JOBS:-4}
-case "$jobs" in *[!0-9]*|'') echo "cargo-lock: CARGO_LOCK_JOBS must be a whole number" >&2; exit 4 ;; esac
 [ "$(id -u)" = 0 ] || { echo "cargo-lock: run as root" >&2; exit 4; }
 first=$(command -v cargo || true); [ -n "$first" ] && first=$(readlink -f "$first")
 [ "$first" = "$(readlink -f /usr/bin/cargo)" ] || { echo "cargo-lock: the cargo first on the PATH is ${first:-none}, not the distribution's /usr/bin/cargo; nothing wrapped" >&2; exit 4; }
@@ -49,12 +47,18 @@ exec 8> "$d/in" 7< "$d/out"
 rm -rf "$d"
 IFS= read -r held <&7 || held=
 exec 7<&-
-case "$held" in HELD*) ;; *) refuse "forge --hold-lock did not take the machine lock" ;; esac
-CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-@JOBS@}" exec /usr/bin/cargo.real "$@"
+# The jobs are the ARBITER's (`HELD <jobs>`: what the memory left allows), never a number fixed here; under
+# a forge that holds the place, the jobs it handed down.
+case "$held" in
+  'HELD (by forge)') [ -n "${CARGO_BUILD_JOBS:-}" ] || refuse "the forge holding the lock handed down no CARGO_BUILD_JOBS" ;;
+  HELD\ [1-9]*) CARGO_BUILD_JOBS=${held#HELD }; export CARGO_BUILD_JOBS ;;
+  *) refuse "forge --hold-lock did not take the machine lock (${held:-no answer})" ;;
+esac
+exec /usr/bin/cargo.real "$@"
 WRAPPER
 found=$(command -v forge.exe || command -v forge || true)
 case "$found" in *"'"*|*'|'*) found= ;; esac
-sed -i -e "s/@JOBS@/$jobs/" -e "s|@FORGE@|$found|" "$tmp"
+sed -i -e "s|@FORGE@|$found|" "$tmp"
 chmod 755 "$tmp"
 mv -f "$tmp" /usr/bin/cargo
 [ "$0" = "$self" ] || install -m 755 "$0" "$self"
@@ -73,7 +77,7 @@ Target = usr/bin/cargo
 [Action]
 Description = Reinstalling forge's one-build-at-a-time cargo wrapper
 When = PostTransaction
-Exec = /bin/sh -c 'CARGO_LOCK_JOBS=$jobs $self'
+Exec = $self
 HOOK
 fi
-echo "cargo-lock: installed (/usr/bin/cargo -> /usr/bin/cargo.real, $jobs jobs, lock through $(command -v forge.exe || command -v forge))"
+echo "cargo-lock: installed (/usr/bin/cargo -> /usr/bin/cargo.real, jobs from the arbiter, lock through $(command -v forge.exe || command -v forge))"
