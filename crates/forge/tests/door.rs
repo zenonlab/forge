@@ -33,13 +33,19 @@ fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
     std::fs::write(dir.join("forge.conf"), lines.join("\n") + "\n").unwrap();
 }
 
-fn forge(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+/// The forge under test, in `dir`, on a BARE machine: no machine file, none of the caller's settings.
+/// ⚠️ WSLENV too: under `forge test` it already names FORGE_LOCK_HELD, which hid a lost name (CI, 06/12/2026).
+fn bare(dir: &Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_forge"));
-    c.args(args).current_dir(dir).env("FORGE_MACHINE_CONF", dir.join("no-machine-file"));
-    for k in ["FORGE_TARGET", "FORGE_BUDGET_S", "FORGE_FLOOR_DISK_MB", "FORGE_EVICT_ROOT", "FORGE_LOCK"] {
+    c.current_dir(dir).env("FORGE_MACHINE_CONF", dir.join("no-machine-file"));
+    for k in ["FORGE_TARGET", "FORGE_BUDGET_S", "FORGE_FLOOR_DISK_MB", "FORGE_EVICT_ROOT", "FORGE_LOCK", "WSLENV"] {
         c.env_remove(k);
     }
-    c.envs(env.iter().copied()).output().unwrap()
+    c
+}
+
+fn forge(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    bare(dir).args(args).envs(env.iter().copied()).output().unwrap()
 }
 
 fn said(o: &Output) -> String {
@@ -262,12 +268,8 @@ fn killing_forge_stops_its_build_tree() {
     let d = scratch("killed");
     let (runner, arg) = long_runner(&d);
     conf(&d, &d.join("target"), &lock_name("killed"), &runner);
-    let mut c = Command::new(env!("CARGO_BIN_EXE_forge"));
-    c.arg(&arg).current_dir(&d).env("FORGE_MACHINE_CONF", d.join("no-machine-file"));
-    for k in ["FORGE_TARGET", "FORGE_BUDGET_S", "FORGE_FLOOR_DISK_MB", "FORGE_EVICT_ROOT", "FORGE_LOCK"] {
-        c.env_remove(k);
-    }
-    let mut f = c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let mut c = bare(&d);
+    let mut f = c.arg(&arg).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
     // The build shares forge's stdout: its first byte proves it runs; EOF proves every holder is gone.
     let mut out = f.stdout.take().unwrap();
     let mut first = [0u8; 1];

@@ -343,11 +343,11 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
     let code = loop {
         let mut env = vec![("TEMP", tmp.clone()), ("TMP", tmp.clone()), ("TMPDIR", tmp.clone()), ("CARGO_TARGET_DIR", target.to_string_lossy().into_owned())];
         // ⚠️ The jobs the ARBITER gave, handed down (WSLENV under Windows): never cargo's default of every core.
-        env.extend(forge_os::hand_down("CARGO_BUILD_JOBS", &adm.jobs.to_string()));
         // ⚠️ The place is HANDED DOWN: a child that would take a place (WSL's cargo wrapper runs forge
         // --hold-lock) MUST see that its parent holds one, or it waits for itself forever. The claim is true
         // exactly as long as this child lives (forge releases the place after it ends).
-        env.extend(forge_os::hand_down(LOCK_HELD, &adm.place.name));
+        // Both in ONE hand_down: WSLENV must name both (see hand_down).
+        env.extend(forge_os::hand_down(&[("CARGO_BUILD_JOBS", adm.jobs.to_string()), (LOCK_HELD, adm.place.name.clone())]));
         if !adm.alone || adm.jobs < u32::try_from(forge_os::places()).unwrap_or(u32::MAX) {
             say(&format!("{} job(s), beside {} build(s)", adm.jobs, forge_os::running(&s.lock, Some(adm.place.index)).len()));
         }

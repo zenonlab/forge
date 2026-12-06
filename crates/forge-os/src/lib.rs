@@ -419,19 +419,29 @@ pub fn guard_main() -> i32 {
     }
 }
 
-/// Environment handing `var=value` to the child and, on Windows, ACROSS WSL: WSLENV lists the variables
+/// Environment handing each `var=value` to the child and, on Windows, ACROSS WSL: WSLENV lists the variables
 /// WSL carries from Windows to Linux processes and back (Microsoft, "Share environment variables between
 /// Windows and WSL"; a bare name = carried as it is, both ways). Without it a Linux child never sees `var`.
-pub fn hand_down(var: &'static str, value: &str) -> Vec<(&'static str, String)> {
-    let own = (var, value.to_string());
+/// ⚠️ ALL the variables in ONE call: WSLENV is built once. Two calls would each rebuild it from forge's own
+/// and the last would drop the first's name (CI, 06/12/2026: CARGO_BUILD_JOBS lost on a bare runner).
+pub fn hand_down(vars: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
+    #[allow(unused_mut)]
+    let mut env = vars.to_vec();
     #[cfg(windows)]
     {
         let cur = std::env::var("WSLENV").unwrap_or_default();
-        if !cur.split(':').any(|e| e.split('/').next() == Some(var)) {
-            return vec![own, ("WSLENV", if cur.is_empty() { var.to_string() } else { format!("{cur}:{var}") })];
+        let mut names: Vec<&str> = cur.split(':').filter(|e| !e.is_empty()).collect();
+        let before = names.len();
+        for (var, _) in vars {
+            if !names.iter().any(|e| e.split('/').next() == Some(*var)) {
+                names.push(var);
+            }
+        }
+        if names.len() > before {
+            env.push(("WSLENV", names.join(":")));
         }
     }
-    vec![own]
+    env
 }
 
 /// Runs one command to its end in `dir` (stdio inherited), its exit code or why it could not start.
