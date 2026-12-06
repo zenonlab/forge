@@ -19,7 +19,8 @@ fn scratch(tag: &str) -> PathBuf {
 
 fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
     let text = format!(
-        "name door\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\nrunner none\nmake-room none\nlinux none\n",
+        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\nrunner none\nmake-room none\nlinux none\n",
+        project(lock),
         target.display(),
         dir.join("tmp").display()
     );
@@ -45,20 +46,50 @@ fn said(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
+/// Each test is its own project: its measured need never leaks into another test.
+fn project(lock: &str) -> &str {
+    lock.rsplit('\\').next().unwrap()
+}
+
 fn lock_name(tag: &str) -> String {
     format!("{}forge-door-{}-{tag}", if cfg!(windows) { "Local\\" } else { "" }, std::process::id())
 }
 
 #[test]
-fn a_held_lock_refuses_with_4_before_cargo_starts() {
-    let d = scratch("lock");
-    let lock = lock_name("lock");
+fn an_unmeasured_build_waits_for_the_running_one_and_the_kernel_wakes_it() {
+    let d = scratch("wait");
+    let lock = lock_name("wait");
     conf(&d, &d.join("target"), &lock, "");
-    let held = forge_os::try_lock(&lock).unwrap().expect("the test takes the lock first");
-    let o = forge(&d, &["build"], &[]);
-    drop(held);
-    assert_eq!(o.status.code(), Some(4), "{}", said(&o));
-    assert!(said(&o).contains(&format!("REFUSED: another RAM-disk build holds {lock}")), "{}", said(&o));
+    let running = forge_os::take_place(&lock, 0, 0, 1).unwrap().expect("the test takes a place first");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_forge"));
+    c.arg("--version").current_dir(&d).env("FORGE_MACHINE_CONF", d.join("no-machine-file")).env_remove("FORGE_LOCK");
+    let mut c = c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    use std::io::BufRead;
+    let mut err = std::io::BufReader::new(c.stderr.take().unwrap());
+    let mut l = String::new();
+    err.read_line(&mut l).unwrap();
+    assert!(l.contains("waiting for room: 1 build(s) running") && l.contains("an unmeasured amount"), "{l}");
+    // It waits on the running build's kernel lock: releasing it is what lets it start, nothing else.
+    drop(running);
+    assert_eq!(c.wait().unwrap().code(), Some(0));
+    assert!(forge_os::read_need(project(&lock)).is_some(), "its first build is its measure");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_measured_build_starts_beside_a_running_one_with_the_jobs_that_fit() {
+    let d = scratch("beside");
+    let lock = lock_name("beside");
+    conf(&d, &d.join("target"), &lock, print_env_runner());
+    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 1, whole_mb: 1 });
+    let running = forge_os::take_place(&lock, 0, 0, 1).unwrap().expect("the test takes a place first");
+    let o = forge(&d, &["CARGO_BUILD_JOBS"], &[]);
+    drop(running);
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(o.status.code(), Some(0), "{}{out}", said(&o));
+    assert!(said(&o).contains("beside 1 build(s)"), "{}", said(&o));
+    let jobs: u32 = out.lines().find_map(|l| l.trim().strip_prefix("CARGO_BUILD_JOBS=")).expect(&out).parse().unwrap();
+    assert!(jobs >= 1 && jobs as usize <= forge_os::places(), "the jobs the arbiter gave: {out}");
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -141,7 +172,9 @@ fn the_runner_replaces_cargo_and_is_told_the_lock_is_held() {
     if cfg!(windows) {
         let o = forge(&d, &["WSLENV"], &[]);
         let out = String::from_utf8_lossy(&o.stdout);
-        assert!(out.split(['=', ':', '\r', '\n']).any(|e| e == "FORGE_LOCK_HELD"), "WSLENV must carry it across WSL: {out}");
+        for v in ["FORGE_LOCK_HELD", "CARGO_BUILD_JOBS"] {
+            assert!(out.split(['=', ':', '\r', '\n']).any(|e| e == v), "WSLENV must carry {v} across WSL: {out}");
+        }
     }
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -193,18 +226,20 @@ fn hold_lock_holds_until_stdin_closes_and_believes_a_claim_only_while_held() {
     std::fs::write(d.join("machine.conf"), format!("lock {lock}\n")).unwrap();
     let mut holder = hold(&d, None, std::process::Stdio::piped());
     assert_eq!(first_line(&mut holder), "HELD");
-    assert!(forge_os::try_lock(&lock).unwrap().is_none(), "the lock must be held while stdin is open");
-    // A child of the holder: told the lock is held, it must NOT wait (deadlock) and must not take it.
-    let mut child = hold(&d, Some(&lock), std::process::Stdio::null());
+    let held = forge_os::running(&lock, None);
+    assert_eq!(held.len(), 1, "a place must be held while stdin is open");
+    let place = forge_os::place_name(&lock, held[0].index);
+    // A child of the holder: told the place is held, it must NOT wait (deadlock) and must not take another.
+    let mut child = hold(&d, Some(&place), std::process::Stdio::null());
     assert_eq!(first_line(&mut child), "HELD (by forge)");
     assert_eq!(child.wait().unwrap().code(), Some(0));
     drop(holder.stdin.take());
     assert_eq!(holder.wait().unwrap().code(), Some(0));
-    assert!(forge_os::try_lock(&lock).unwrap().is_some(), "stdin closed: the lock must be released");
-    // A stale claim (nobody holds the lock) is not believed: the lock is taken.
-    let mut stale = hold(&d, Some(&lock), std::process::Stdio::piped());
+    assert!(forge_os::running(&lock, None).is_empty(), "stdin closed: the place must be released");
+    // A stale claim (nobody holds that place) is not believed: a place is taken.
+    let mut stale = hold(&d, Some(&place), std::process::Stdio::piped());
     assert_eq!(first_line(&mut stale), "HELD");
-    assert!(forge_os::try_lock(&lock).unwrap().is_none(), "a stale claim must still take the lock");
+    assert_eq!(forge_os::running(&lock, None).len(), 1, "a stale claim must still take a place");
     drop(stale.stdin.take());
     assert_eq!(stale.wait().unwrap().code(), Some(0));
     let _ = std::fs::remove_dir_all(&d);

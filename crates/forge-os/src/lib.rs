@@ -10,7 +10,6 @@
 
 use std::fs::File;
 use std::path::Path;
-#[cfg(unix)]
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,6 +19,11 @@ pub use forge_decide::Reading;
 /// Seconds since 1970.
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Milliseconds since 1970 (which build started last).
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 /// Modification time of `p` in seconds since 1970, `None` if absent.
@@ -91,6 +95,206 @@ fn unix_lock_file(name: &str) -> Result<(PathBuf, File), String> {
     Ok((path, f))
 }
 
+// ───────── Places: the builds running on this machine, each holding ONE kernel lock while it lives ─────────
+// ⚠️ The kernel is the registry: a place is held exactly as long as its build lives (death = released, the
+// same guarantee as the machine lock). Its note (what the build reserved) is read ONLY while its lock is held:
+// a stale note of a dead build is never believed. NEVER a pid file, a heartbeat or a TTL.
+
+/// Kernel object name of place `i` of the machine lock `lock`.
+pub fn place_name(lock: &str, i: usize) -> String {
+    format!("{lock}-slot-{i}")
+}
+
+/// How many places: one per logical core (a build gets at least one job; more builds than cores = slower).
+pub fn places() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+/// A small machine-wide file, shared by EVERY user: `/tmp` on Unix, the user's temp folder on Windows (the
+/// mutexes are per session there too, `Local\`). Space: one file per place and one per project, a few bytes.
+fn shared_file(stem: &str) -> PathBuf {
+    let safe: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    #[cfg(unix)]
+    let dir = PathBuf::from("/tmp");
+    #[cfg(windows)]
+    let dir = std::env::temp_dir();
+    dir.join(format!("forge-{safe}"))
+}
+
+fn place_note(lock: &str, i: usize) -> PathBuf {
+    shared_file(&format!("{}.note", place_name(lock, i)))
+}
+
+/// Writes a shared file another user may have created. ⚠️ Unix: an EXISTING file is opened WITHOUT O_CREAT
+/// (fs.protected_regular refuses O_CREAT on another user's file in sticky /tmp), a new one is made 0666 so
+/// the next user can rewrite it. A write that fails leaves the old text: notes are believed only while held.
+fn write_shared(path: &Path, text: &str) {
+    use std::io::Write;
+    let opened = std::fs::OpenOptions::new().write(true).truncate(true).open(path).or_else(|_| {
+        let f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666));
+        }
+        Ok::<File, std::io::Error>(f)
+    });
+    if let Ok(mut f) = opened {
+        let _ = f.write_all(text.as_bytes());
+    }
+}
+
+fn need_file(project: &str) -> PathBuf {
+    shared_file(&format!("need-{project}"))
+}
+
+/// A project's need on THIS machine, as its last lone build left it: "<per job MB> <whole build MB>".
+pub fn read_need(project: &str) -> Option<forge_decide::Need> {
+    let text = std::fs::read_to_string(need_file(project)).ok()?;
+    let n: Vec<u64> = text.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+    match n[..] {
+        [per_job_mb, whole_mb] if per_job_mb > 0 && whole_mb > 0 => Some(forge_decide::Need { per_job_mb, whole_mb }),
+        _ => None,
+    }
+}
+
+pub fn write_need(project: &str, need: forge_decide::Need) {
+    write_shared(&need_file(project), &format!("{} {}\n", need.per_job_mb, need.whole_mb));
+}
+
+/// A place this build holds: released when dropped or when the process dies.
+pub struct Place {
+    pub index: usize,
+    pub name: String,
+    /// When it was taken (ms since 1970): the youngest build gives way first.
+    pub started: u64,
+    _lock: MachineLock,
+}
+
+/// A running build as its note says: reserved MB, RAM available when it started, start time (ms).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Running {
+    pub index: usize,
+    pub reserved_mb: u64,
+    pub start_ram_mb: u64,
+    /// Its cargo jobs (shown by --status). NOT capped to the free cores: measured 06/12/2026, 4 projects took
+    /// 10.7 s capped against 8.3 s uncapped (a build rarely fills its jobs; low priority shares the cores).
+    pub jobs: u32,
+    pub started: u64,
+}
+
+/// Takes the first free place and writes its note. `None` = every place is held.
+pub fn take_place(lock: &str, reserved_mb: u64, start_ram_mb: u64, jobs: u32) -> Result<Option<Place>, String> {
+    for i in 0..places() {
+        let name = place_name(lock, i);
+        if let Some(l) = try_lock(&name)? {
+            let started = now_ms();
+            write_shared(&place_note(lock, i), &format!("{reserved_mb} {start_ram_mb} {started} {jobs}\n"));
+            return Ok(Some(Place { index: i, name, started, _lock: l }));
+        }
+    }
+    Ok(None)
+}
+
+/// The builds running now, except `own` (Windows mutexes are recursive: the owner would see its own place free).
+pub fn running(lock: &str, own: Option<usize>) -> Vec<Running> {
+    let mut out = Vec::new();
+    for i in (0..places()).filter(|i| Some(*i) != own) {
+        if let Ok(None) = try_lock(&place_name(lock, i)) {
+            let text = std::fs::read_to_string(place_note(lock, i)).unwrap_or_default();
+            let n: Vec<u64> = text.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+            if let [reserved_mb, start_ram_mb, started, jobs] = n[..] {
+                out.push(Running { index: i, reserved_mb, start_ram_mb, started, jobs: u32::try_from(jobs).unwrap_or(u32::MAX) });
+            } else {
+                // Held but its note not written yet (or unreadable): counted, with nothing known reserved.
+                out.push(Running { index: i, reserved_mb: 0, start_ram_mb: 0, started: now_ms(), jobs: 1 });
+            }
+        }
+    }
+    out
+}
+
+/// Blocks until place `i` is released (its build ended or died): the KERNEL wakes this thread.
+pub fn wait_place(lock: &str, i: usize) -> Result<(), String> {
+    drop(self::lock(&place_name(lock, i))?);
+    Ok(())
+}
+
+/// Linux memory pressure, "full avg10" of `/proc/pressure/memory`; `None` elsewhere or without PSI.
+pub fn memory_pressure() -> Option<f64> {
+    #[cfg(target_os = "linux")]
+    {
+        forge_decide::psi_full_avg10(&std::fs::read_to_string("/proc/pressure/memory").ok()?)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// The most memory ONE process forge started ever used (MB): its biggest rustc or linker, i.e. what one more
+/// cargo job costs. `None` when the OS cannot tell (or nothing ran natively: a WSL runner's rustc is inside
+/// WSL's VM, sampled through RAM available instead). Windows: PeakProcessMemoryUsed of forge's job (commit).
+/// Unix: ru_maxrss of RUSAGE_CHILDREN (every waited descendant; KiB on Linux, bytes on macOS).
+pub fn peak_process_mb() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        win::peak_process_mb()
+    }
+    #[cfg(unix)]
+    {
+        nix::peak_children_mb()
+    }
+}
+
+/// The most memory the whole build ever held at once (MB). Windows: PeakJobMemoryUsed of forge's job. Unix:
+/// `None` (no kernel total for a process group: the RAM available sampled each second stands in).
+pub fn peak_build_mb() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        win::peak_job_mb()
+    }
+    #[cfg(unix)]
+    {
+        None
+    }
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+mod nix {
+    /// `struct rusage` up to ru_maxrss: two `struct timeval` (16 bytes each on every 64-bit Unix), then a
+    /// `long`; the rest is room so the kernel never writes past it (the whole struct is 144 bytes).
+    #[repr(C)]
+    struct Rusage {
+        times: [i64; 4],
+        maxrss: i64,
+        rest: [i64; 14],
+    }
+    unsafe extern "C" {
+        fn getrusage(who: i32, usage: *mut Rusage) -> i32;
+    }
+    const RUSAGE_CHILDREN: i32 = -1;
+
+    pub fn peak_children_mb() -> Option<u64> {
+        let mut u = Rusage { times: [0; 4], maxrss: 0, rest: [0; 14] };
+        // SAFETY: `u` is a local at least as large as `struct rusage`; getrusage only writes into it.
+        if unsafe { getrusage(RUSAGE_CHILDREN, &mut u) } != 0 || u.maxrss <= 0 {
+            return None;
+        }
+        let bytes = if cfg!(target_os = "macos") { u.maxrss as u64 } else { u.maxrss as u64 * 1024 };
+        Some(bytes / (1024 * 1024))
+    }
+}
+
+/// The memory a build can still take (MB). Windows: the smaller of RAM available and commit left (an
+/// allocation beyond the commit limit FAILS even with RAM free; with no page file the limit is about the RAM:
+/// measured 06/12/2026, 9.3 GB RAM available but 6.3 GB commit left). Unix: RAM available only (Linux
+/// overcommits: Committed_AS above CommitLimit is normal there and means nothing).
+pub fn memory_left(r: Reading) -> Option<u64> {
+    if cfg!(windows) { [r.ram_mb, r.commit_mb].into_iter().flatten().min() } else { r.ram_mb }
+}
+
 /// What the machine has left, for the drive holding `dir`.
 pub fn reading(dir: &Path) -> Reading {
     #[cfg(windows)]
@@ -131,7 +335,17 @@ const GUARD_RELEASE: &[u8] = b"released\n";
 
 /// Starts `program args` in `dir` with `env`, in ITS OWN process group, stdio inherited (the caller sees
 /// cargo live), its tree bound to forge's life (`TreeGuard`). No guard = no build (fail-closed).
+/// ⚠️ LOWEST priority, always: the human's programs (a game, a browser) get the processor first, the builds take
+/// what is left (operator, 06/12/2026). Unix: `nice -n 19` (POSIX utility, inherited by every descendant);
+/// Windows: BELOW_NORMAL_PRIORITY_CLASS (inherited by children). A build is never slower when nobody else runs.
 pub fn start(program: &str, args: &[String], dir: &Path, env: &[(&str, String)]) -> Result<(Child, TreeGuard), String> {
+    #[cfg(unix)]
+    let mut c = {
+        let mut c = Command::new("nice");
+        c.args(["-n", "19", program]);
+        c
+    };
+    #[cfg(windows)]
     let mut c = Command::new(program);
     c.args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v)));
     let refused = |e: std::io::Error| format!("REFUSED: cannot start {program} in {} ({e})", dir.display());
@@ -157,7 +371,8 @@ pub fn start(program: &str, args: &[String], dir: &Path, env: &[(&str, String)])
         use std::os::windows::process::CommandExt;
         win::kill_tree_with_me()?;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        c.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        c.creation_flags(CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS);
         let child = c.spawn().map_err(refused)?;
         let tree = child.id();
         Ok((child, TreeGuard { tree }))
@@ -354,6 +569,7 @@ mod win {
         fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
         fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> *mut c_void;
         fn SetInformationJobObject(job: *mut c_void, class: i32, info: *const c_void, length: u32) -> i32;
+        fn QueryInformationJobObject(job: *mut c_void, class: i32, info: *mut c_void, length: u32, returned: *mut u32) -> i32;
         fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
         fn GetCurrentProcess() -> *mut c_void;
     }
@@ -392,8 +608,7 @@ mod win {
     /// is kept for the process's whole life ON PURPOSE (never closed): it closes when forge dies, however it
     /// dies, and the kernel then ends every descendant (they inherit the job). Once per process.
     pub fn kill_tree_with_me() -> Result<(), String> {
-        static DONE: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
-        DONE.get_or_init(|| {
+        JOB.get_or_init(|| {
             // SAFETY: null attributes and name are documented as allowed; `info` is a local that outlives the
             // call and its exact size is passed; GetCurrentProcess returns a pseudo-handle that needs no close.
             unsafe {
@@ -409,10 +624,35 @@ mod win {
                 {
                     return Err(format!("REFUSED: forge cannot bind its build to itself (job object: {})", std::io::Error::last_os_error()));
                 }
+                Ok(job as usize)
             }
-            Ok(())
         })
         .clone()
+        .map(|_| ())
+    }
+
+    /// The job of this process (its handle as a number: raw pointers are not Sync).
+    static JOB: std::sync::OnceLock<Result<usize, String>> = std::sync::OnceLock::new();
+
+    /// The most memory ONE process of the job ever committed (MB): forge's biggest rustc or linker.
+    pub fn peak_process_mb() -> Option<u64> {
+        let job = *JOB.get()?.as_ref().ok()?;
+        let mut info = ExtendedLimit::default();
+        let size = std::mem::size_of::<ExtendedLimit>() as u32;
+        // SAFETY: `job` is the job handle this process keeps open for its whole life; `info` is a local of the
+        // exact size passed.
+        let ok = unsafe { QueryInformationJobObject(job as *mut c_void, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, (&mut info as *mut ExtendedLimit).cast(), size, std::ptr::null_mut()) };
+        (ok != 0).then(|| info.peak_process_memory as u64 / MB)
+    }
+
+    /// The most memory the whole job ever committed at once (MB): forge and its build together.
+    pub fn peak_job_mb() -> Option<u64> {
+        let job = *JOB.get()?.as_ref().ok()?;
+        let mut info = ExtendedLimit::default();
+        let size = std::mem::size_of::<ExtendedLimit>() as u32;
+        // SAFETY: as in peak_process_mb.
+        let ok = unsafe { QueryInformationJobObject(job as *mut c_void, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, (&mut info as *mut ExtendedLimit).cast(), size, std::ptr::null_mut()) };
+        (ok != 0).then(|| info.peak_job_memory as u64 / MB)
     }
 
     const WAIT_OBJECT_0: u32 = 0;

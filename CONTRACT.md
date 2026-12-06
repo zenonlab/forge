@@ -6,9 +6,23 @@ changing its clause in the same commit.
 - F1. Settings are read whole before anything runs: machine file, then the project's `forge.conf` winning
   on a repeated key, then `FORGE_<KEY>`; `{name}` substituted. Missing, unknown, repeated or malformed =
   refused (4). Tests: `forge-config` (7 tests), `door::an_unknown_key_is_refused_with_4`.
-- F2. One build at a time on the machine: the lock is taken without waiting; held = "REFUSED: another
-  RAM-disk build holds <lock>", 4, before cargo starts. A Windows mutex abandoned by a dead holder is
-  taken. Test: `door::a_held_lock_refuses_with_4_before_cargo_starts`.
+- F2. ONE arbiter per machine decides under the `lock` (held for the decision only): a build starts with
+  as many jobs as its measured need fits in the memory left minus `floor-ram-mb` minus what the running
+  builds still reserve; its whole peak fits = every core; alone = always starts (1 job at least); never
+  measured = alone only. Otherwise it waits on the oldest running build's place: "waiting for room: ...",
+  the kernel wakes it. Places are kernel locks (one per core) released at death; a note is believed only
+  while its place is held. Tests: `forge-decide::the_arbiter_fills_the_machine_and_never_more`,
+  `door::an_unmeasured_build_waits_for_the_running_one_and_the_kernel_wakes_it`,
+  `door::a_measured_build_starts_beside_a_running_one_with_the_jobs_that_fit`.
+- F2b. Need = what a SUCCESSFUL lone build measured on this machine (one job's biggest process, the whole
+  peak), kept per project beside the places; a crowded build never overwrites a lone measure. Builds run
+  at the lowest priority (`nice -n 19`, BELOW_NORMAL). Tests: `forge-decide::the_need_is_measured_alone_and_never_overwritten_by_a_crowded_build`,
+  the door wait test (its first build is its measure).
+- F2c. Memory pressure (memory left under `floor-ram-mb`, or Linux PSI full avg10 above 1 %): the youngest
+  build gives way ("GAVE WAY: ...", its tree stopped, admitted again with the same jobs, or half alone);
+  an older one keeps its work; alone with 1 job still under pressure = cut (7). Tests:
+  `forge-decide::under_pressure_the_youngest_gives_way_and_a_lone_build_shrinks`,
+  `forge-decide::pressure_is_what_the_kernel_says_never_a_guess`; the wiring: measured (README, Memory).
 - F3. A build drive that does not exist = "REFUSED: drive <root> of <target> does not exist", 4.
   Test: `door::a_missing_drive_is_refused_by_name` (Windows).
 - F4. cargo runs in `workdir` with CARGO_TARGET_DIR, TEMP, TMP and TMPDIR set; its exit code passes
@@ -30,16 +44,17 @@ changing its clause in the same commit.
   cache-exclusion tests; the restore/rewrite path is known, not proven by a test yet (BACKLOG).
 - F10. After each build the `.forge-last` stamp is written (eviction age) and one journal line is
   appended beside the build directories, the journal halved past 256 KiB.
-- F11. `runner` replaces cargo (cargo arguments appended); every child sees `FORGE_LOCK_HELD=<lock>`, and
-  on Windows `WSLENV` carries it across WSL. Test: `door::the_runner_replaces_cargo_and_is_told_the_lock_is_held`.
+- F11. `runner` replaces cargo (cargo arguments appended); every child sees `FORGE_LOCK_HELD=<place>` and
+  `CARGO_BUILD_JOBS=<jobs>`, and on Windows `WSLENV` carries both across WSL. Test: `door::the_runner_replaces_cargo_and_is_told_the_lock_is_held`.
 - F12. Under a floor, after eviction gave nothing: `make-room` commands in order, measured after each;
   before start, still crossed = refused (4) naming make-room; during the build the first turn that made
   room never cuts, a later one that did not clear the floor cuts (7). Tests:
   `door::make_room_runs_before_a_floor_refusal_and_is_named`,
   `forge-decide::making_room_grants_one_turn_of_grace_then_cuts`.
-- F13. `forge --hold-lock` reads only the machine file's `lock` (`FORGE_LOCK` wins), waits for the lock
-  (the kernel wakes it, no polling), prints `HELD`, holds until stdin closes. A `FORGE_LOCK_HELD` naming
-  this lock is believed only while the lock is held (`HELD (by forge)`); a stale one takes the lock.
+- F13. `forge --hold-lock` reads only the machine file's `lock` (`FORGE_LOCK` wins), is admitted by the
+  arbiter as a never-measured build (alone; the kernel wakes it, no polling), prints `HELD`, holds its
+  place until stdin closes. A `FORGE_LOCK_HELD` naming a place of this lock is believed only while that
+  place is held (`HELD (by forge)`); a stale one takes a place.
   On Unix the lock file is opened for reading when it exists, so every user shares it. Tests:
   `door::hold_lock_holds_until_stdin_closes_and_believes_a_claim_only_while_held`,
   `forge-config::the_machine_lock_is_read_alone_and_the_environment_wins`; the cargo wrapper on native

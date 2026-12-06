@@ -67,20 +67,73 @@ fn hold_lock() -> i32 {
             return REFUSED;
         }
     };
-    let claimed = std::env::var(LOCK_HELD).is_ok_and(|v| v == name);
-    let guard = match if claimed { forge_os::try_lock(&name) } else { forge_os::lock(&name).map(Some) } {
-        Ok(g) => g,
-        Err(e) => {
-            say(&e);
-            return REFUSED;
+    // A claim is believed ONLY when it names a place of this lock that is really held (a forge parent).
+    let claimed = std::env::var(LOCK_HELD).is_ok_and(|v| v.strip_prefix(name.as_str()).and_then(|r| r.strip_prefix("-slot-")).is_some_and(|i| i.parse::<usize>().is_ok()) && matches!(forge_os::try_lock(&v), Ok(None)));
+    let place = if claimed {
+        None
+    } else {
+        // A cargo forge did not start: its need is unknown, so it runs ALONE (never beside another build).
+        match admission(&name, None, 0, Path::new("."), u32::MAX) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                say(&e);
+                return REFUSED;
+            }
         }
     };
-    println!("{}", if guard.is_some() { "HELD" } else { "HELD (by forge)" });
+    println!("{}", if place.is_some() { "HELD" } else { "HELD (by forge)" });
     use std::io::{Read, Write};
     let _ = std::io::stdout().flush();
     let _ = std::io::stdin().read_to_end(&mut Vec::new());
-    drop(guard);
+    drop(place);
     0
+}
+
+/// A build admitted by the arbiter: its place (released when dropped or at death), its cargo jobs, RAM
+/// available when it started, and whether it started alone.
+struct Admitted {
+    place: forge_os::Place,
+    jobs: u32,
+    start_ram: Option<u64>,
+    alone: bool,
+}
+
+/// What the running builds reserved and have not taken yet (MB): each is deemed to have taken what RAM fell
+/// since it started (an estimate; the pressure watch corrects any error by making the youngest give way).
+fn still_reserved(run: &[forge_os::Running], ram: u64) -> u64 {
+    run.iter().map(|r| r.reserved_mb.saturating_sub(r.start_ram_mb.saturating_sub(ram))).sum()
+}
+
+/// The ONE arbiter of the machine: under the machine lock (held only for the decision, a few ms), reads RAM
+/// available and the running builds, and admits this build with as many jobs as fit (`cap` at most), or
+/// waits for the OLDEST running build to end: the kernel wakes the waiter, never a timer.
+/// ⚠️ NEVER decide outside the machine lock: two builds reading the same free RAM would both take it.
+fn admission(lock: &str, project: Option<&str>, reserve_mb: u64, dir: &Path, cap: u32) -> Result<Admitted, String> {
+    let cores = u32::try_from(forge_os::places()).unwrap_or(u32::MAX);
+    let mut told = false;
+    loop {
+        let arbiter = forge_os::lock(lock)?;
+        let ram = forge_os::memory_left(forge_os::reading(dir));
+        let run = forge_os::running(lock, None);
+        let need = ram.and(project.and_then(forge_os::read_need));
+        let room = ram.map_or(0, |r| r.saturating_sub(reserve_mb).saturating_sub(still_reserved(&run, r)));
+        if let forge_decide::Admit::Start { jobs } = forge_decide::admit(room, run.len(), need, cores) {
+            let jobs = jobs.min(cap.max(1));
+            // Unmeasured: it reserves ALL the room (nothing starts beside it until it is measured).
+            let reserved = need.map_or(room, |n| n.reserve(jobs));
+            if let Some(place) = forge_os::take_place(lock, reserved, ram.unwrap_or(0), jobs)? {
+                drop(arbiter);
+                return Ok(Admitted { place, jobs, start_ram: ram, alone: run.is_empty() });
+            }
+        }
+        drop(arbiter);
+        let Some(oldest) = run.iter().min_by_key(|r| r.started).map(|r| r.index) else { continue };
+        if !told {
+            say(&format!("waiting for room: {} build(s) running, {room} MB free beside them, this build needs {}", run.len(), need.map_or("an unmeasured amount".into(), |n| format!("{} MB a job, {} MB at most", n.per_job_mb, n.whole_mb))));
+            told = true;
+        }
+        forge_os::wait_place(lock, oldest)?;
+    }
 }
 
 fn load(args: &mut Vec<String>) -> Result<(PathBuf, Settings), String> {
@@ -217,10 +270,11 @@ fn status(conf: &Path, s: &Settings) -> i32 {
             println!("  {} last built {} s ago", x.name, forge_os::now().saturating_sub(x.last_built));
         }
     }
-    match forge_os::try_lock(&s.lock) {
-        Ok(Some(_)) => println!("lock free"),
-        Ok(None) => println!("lock HELD by a running build"),
-        Err(e) => println!("{e}"),
+    println!("need on this machine: {}", forge_os::read_need(&s.name).map_or("not measured yet (builds alone)".into(), |n| format!("{} MB a job, {} MB at most", n.per_job_mb, n.whole_mb)));
+    let run = forge_os::running(&s.lock, None);
+    println!("{} build(s) running (at most {}, one per core)", run.len(), forge_os::places());
+    for r in run {
+        println!("  place {}: {} job(s), reserved {} MB, started {} s ago", r.index, r.jobs, r.reserved_mb, forge_os::now_ms().saturating_sub(r.started) / 1000);
     }
     0
 }
@@ -240,12 +294,8 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         say(&format!("REFUSED: cannot create {} or {} ({e})", target.display(), temp.display()));
         return REFUSED;
     }
-    let _lock = match forge_os::try_lock(&s.lock) {
-        Ok(Some(l)) => l,
-        Ok(None) => {
-            say(&format!("REFUSED: another RAM-disk build holds {}", s.lock));
-            return REFUSED;
-        }
+    let mut adm = match admission(&s.lock, Some(&s.name), s.floor_ram_mb, &target, u32::MAX) {
+        Ok(a) => a,
         Err(e) => {
             say(&e);
             return REFUSED;
@@ -282,72 +332,160 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         }
     }
     let tmp = temp.to_string_lossy().into_owned();
-    let mut env = vec![("TEMP", tmp.clone()), ("TMP", tmp.clone()), ("TMPDIR", tmp), ("CARGO_TARGET_DIR", target.to_string_lossy().into_owned())];
-    // ⚠️ The lock is HANDED DOWN: a child that would take the same lock (WSL's cargo wrapper takes this very
-    // kernel mutex) MUST see that its parent holds it, or it waits for itself forever. The claim is true
-    // exactly as long as this child lives (forge releases the lock after it ends).
-    env.extend(forge_os::hand_down(LOCK_HELD, &s.lock));
     let (program, args): (&str, Vec<String>) = match &s.runner {
         Some(r) => (r[0].as_str(), r[1..].iter().chain(cargo_args).cloned().collect()),
         None => ("cargo", cargo_args.to_vec()),
     };
-    let started = Instant::now();
-    // ⚠️ The build's tree dies with forge, however forge dies (forge_os::TreeGuard): `guard` is released on
-    // every path where forge itself ends the build, NEVER dropped silently.
-    let (mut child, mut guard) = match forge_os::start(program, &args, &work, &env) {
-        Ok(c) => c,
-        Err(e) => {
-            say(&e);
-            return REFUSED;
-        }
-    };
-    // The KERNEL says when cargo ends (a waiting thread), never a polling loop: the main thread only wakes
-    // once a second to judge the floors and the budget (the only legitimate timer: running vs stuck cannot be decided).
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait().map(|st| st.code().unwrap_or(1)).unwrap_or(1));
-    });
     let budget = Duration::from_secs(s.budget_s);
-    let mut grace_used = false;
-    let mut stop = |m: String, code: i32| {
-        guard.stop();
-        let _ = rx.recv_timeout(Duration::from_secs(5));
-        guard.release();
-        say(&m);
-        journal(s, &m);
-        code
-    };
+    let first = Instant::now();
+    // One TURN per admission: a build that gives way under memory pressure starts again once admitted
+    // (cargo keeps what it compiled: nothing is lost but the crates in flight).
     let code = loop {
-        let left = budget.saturating_sub(started.elapsed());
-        match rx.recv_timeout(left.min(WATCH_EVERY)) {
-            Ok(c) => break c,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break 1,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        let mut env = vec![("TEMP", tmp.clone()), ("TMP", tmp.clone()), ("TMPDIR", tmp.clone()), ("CARGO_TARGET_DIR", target.to_string_lossy().into_owned())];
+        // ⚠️ The jobs the ARBITER gave, handed down (WSLENV under Windows): never cargo's default of every core.
+        env.extend(forge_os::hand_down("CARGO_BUILD_JOBS", &adm.jobs.to_string()));
+        // ⚠️ The place is HANDED DOWN: a child that would take a place (WSL's cargo wrapper runs forge
+        // --hold-lock) MUST see that its parent holds one, or it waits for itself forever. The claim is true
+        // exactly as long as this child lives (forge releases the place after it ends).
+        env.extend(forge_os::hand_down(LOCK_HELD, &adm.place.name));
+        if !adm.alone || adm.jobs < u32::try_from(forge_os::places()).unwrap_or(u32::MAX) {
+            say(&format!("{} job(s), beside {} build(s)", adm.jobs, forge_os::running(&s.lock, Some(adm.place.index)).len()));
         }
-        if started.elapsed() >= budget {
-            return stop(format!("OVER BUDGET: cargo {} ran past {} s; its own process tree was stopped", cargo_args.join(" "), s.budget_s), OVER_BUDGET);
-        }
-        if forge_decide::crossed(forge_os::reading(&target), f).is_some() {
-            // Give back first: a turn that evicted something NEVER cuts; cut only when nothing is left to give.
-            let given = evict_until_clear(s, &target);
-            for l in &given {
-                say(l);
-                journal(s, l);
+        // ⚠️ The build's tree dies with forge, however forge dies (forge_os::TreeGuard): `guard` is released on
+        // every path where forge itself ends the build, NEVER dropped silently.
+        let (mut child, mut guard) = match forge_os::start(program, &args, &work, &env) {
+            Ok(c) => c,
+            Err(e) => {
+                say(&e);
+                return REFUSED;
             }
-            if given.is_empty() && forge_decide::crossed(forge_os::reading(&target), f).is_some() {
-                let (ran, cleared) = make_room(s, &work, &target);
-                let (cut, g) = forge_decide::cut_after_room(ran, cleared, grace_used);
-                grace_used = g;
-                if cut {
-                    let c = forge_decide::crossed(forge_os::reading(&target), f).unwrap_or_else(|| "a floor".into());
-                    return stop(format!("CUT: {c}; cargo's own process tree was stopped"), CUT);
+        };
+        // The KERNEL says when cargo ends (a waiting thread), never a polling loop: the main thread only wakes
+        // once a second to judge the floors, the pressure and the budget (the only legitimate timer: running
+        // vs stuck cannot be decided).
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(child.wait().map(|st| st.code().unwrap_or(1)).unwrap_or(1));
+        });
+        let mut grace_used = false;
+        let mut lowest = adm.start_ram;
+        let mut crowded = !adm.alone;
+        let mut end = |m: &str| {
+            guard.stop();
+            let _ = rx.recv_timeout(Duration::from_secs(5));
+            guard.release();
+            say(m);
+            journal(s, m);
+        };
+        let turn = loop {
+            let left = budget.saturating_sub(first.elapsed());
+            match rx.recv_timeout(left.min(WATCH_EVERY)) {
+                Ok(c) => break Ok(c),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Ok(1),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if first.elapsed() >= budget {
+                end(&format!("OVER BUDGET: cargo {} ran past {} s; its own process tree was stopped", cargo_args.join(" "), s.budget_s));
+                return OVER_BUDGET;
+            }
+            let r = forge_os::reading(&target);
+            lowest = match (lowest, forge_os::memory_left(r)) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let others = forge_os::running(&s.lock, Some(adm.place.index));
+            crowded |= !others.is_empty();
+            let youngest = others.iter().all(|o| o.started <= adm.place.started);
+            let give_way = forge_decide::on_pressure(youngest, others.is_empty(), adm.jobs);
+            let yield_now = |why: String| match give_way {
+                forge_decide::Yield::Retry { jobs } => Some((why, jobs)),
+                forge_decide::Yield::Keep => None,
+            };
+            let psi = forge_os::memory_pressure();
+            let mut gave_way = None;
+            if forge_decide::crossed(r, f).is_some() {
+                // Give back first: a turn that evicted something NEVER cuts; cut only when nothing is left to give.
+                let given = evict_until_clear(s, &target);
+                for l in &given {
+                    say(l);
+                    journal(s, l);
+                }
+                if given.is_empty() && let Some(c) = forge_decide::crossed(forge_os::reading(&target), f) {
+                    let ram_low = forge_decide::pressure(forge_os::memory_left(forge_os::reading(&target)), s.floor_ram_mb, None);
+                    if ram_low && !others.is_empty() {
+                        // Several builds: the youngest gives way, the older ones keep their work (no cut).
+                        gave_way = yield_now(c);
+                    } else {
+                        let (ran, cleared) = make_room(s, &work, &target);
+                        let (cut, g) = forge_decide::cut_after_room(ran, cleared, grace_used);
+                        grace_used = g;
+                        if cut {
+                            let c = forge_decide::crossed(forge_os::reading(&target), f).unwrap_or_else(|| "a floor".into());
+                            gave_way = if ram_low { yield_now(c.clone()) } else { None };
+                            if gave_way.is_none() {
+                                end(&format!("CUT: {c}; cargo's own process tree was stopped"));
+                                return CUT;
+                            }
+                        }
+                    }
+                }
+            } else if forge_decide::pressure(forge_os::memory_left(r), s.floor_ram_mb, psi) {
+                let left = forge_os::memory_left(r).map_or("unknown".into(), |m| format!("{m} MB"));
+                let why = format!("memory pressure (memory left {left}, reserve {} MB{})", s.floor_ram_mb, psi.map_or(String::new(), |p| format!(", PSI full avg10 {p:.1} %")));
+                gave_way = yield_now(why.clone());
+                // ⚠️ Alone with ONE job and still under pressure: this machine cannot hold this build. Cut it rather
+                // than let the whole machine thrash (the human's programs stall with it); NEVER keep going.
+                if gave_way.is_none() && others.is_empty() {
+                    end(&format!("CUT: {why} with a single job and nothing else building: this machine cannot hold this build"));
+                    return CUT;
                 }
             }
+            if let Some((why, jobs)) = gave_way {
+                end(&format!("GAVE WAY: {why}; its tree was stopped, it starts again with {jobs} job(s) once there is room"));
+                break Err(jobs);
+            }
+        };
+        match turn {
+            Ok(code) => {
+                // The need per job on THIS machine: the biggest single process (native builds) or the RAM it
+                // took (a WSL runner's rustc is invisible to the process accounting), whichever is larger.
+                let took = match (adm.start_ram, lowest) {
+                    (Some(a), Some(l)) => a.saturating_sub(l),
+                    _ => 0,
+                };
+                let per_job = forge_decide::measured_per_job(took, 0, adm.jobs, true, None).max(forge_os::peak_process_mb().filter(|m| *m > 0));
+                let whole = took.max(forge_os::peak_build_mb().unwrap_or(0));
+                let known = forge_os::read_need(&s.name);
+                // A crowded build counts the others' memory as its own: kept only when nothing is known yet.
+                // ⚠️ Only a build that SUCCEEDED measures: a refused or failed one ran a fraction of the work
+                // (measured 06/12/2026: a runner refused at once wrote "4 MB", every core would then be given).
+                if code == 0
+                    && let Some(per_job_mb) = per_job
+                    && (!crowded || known.is_none())
+                {
+                    let need = forge_decide::Need { per_job_mb, whole_mb: whole.max(per_job_mb) };
+                    if Some(need) != known {
+                        forge_os::write_need(&s.name, need);
+                    }
+                }
+                break code;
+            }
+            Err(jobs) => {
+                let lock = s.lock.clone();
+                drop(adm);
+                adm = match admission(&lock, Some(&s.name), s.floor_ram_mb, &target, jobs) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        say(&e);
+                        return REFUSED;
+                    }
+                };
+            }
         }
     };
-    guard.release();
+    drop(adm);
     let _ = std::fs::write(target.join(STAMP), forge_os::now().to_string());
-    let secs = started.elapsed().as_secs_f32();
+    let secs = first.elapsed().as_secs_f32();
     if code == 0 {
         if let Some(ceiling) = s.ceiling_mb {
             let mb = forge_os::tree_bytes(&target, &|r| r.split(['/', '\\']).any(|c| c == "incremental")) / (1024 * 1024);

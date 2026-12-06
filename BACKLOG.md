@@ -25,6 +25,28 @@ sleeps on it.
       TerminateProcess) seen red, then green 5/5 on Windows and native Arch; the real case replayed: 0 cargo left.
 - [x] The whole coquille through forge on native Arch (06/12): the bench VM's image in a 6 GB proof machine,
       the same forge.conf, `build --tests --bin coquille`: exit 0 in 116 s, build zone 3260 MiB.
+- [x] The memory arbiter replaces "one build at a time" (06/12): places held by the kernel, need measured per
+      project and machine, jobs that fit, lowest priority, the youngest gives way under pressure. Measured on
+      the PC: 4 projects at once (assay, banc, ctxroute-policies, forge), 12 jobs each, nobody waited, 8.7 s
+      against 10.6 s one after the other; a 2.5 GB eater made a build give way in 1.2 s, then exit 0. Two
+      designs measured and dropped: total jobs capped to the cores (10.7 s against 8.3) and a reservation of
+      jobs x one job (assay reserved 6.3 GB, a 4th project waited for RAM nobody used). Windows counts the
+      commit left too (no page file: 9.3 GB RAM but 6.3 GB commit left). Floors moved from the coquille's
+      forge.conf to the PC's machine file (same values): a 3 GB floor starved the 2 GB bench VM forever.
+
+## 0. Arbiter, still open (06/12)
+- [ ] Bench VM (2 GB, no swap), measured: the coquille's first build (never measured) started on 4 jobs,
+      gave way 4 -> 2 -> 1 and was cut (7) in 58 s, SSH unreachable meanwhile; its build zone is a tmpfs
+      (690 MB of RAM on that VM). To finish: the coquille's need at 1 job on that VM (build on disk), then
+      the zone's place decided by the machine (tmpfs only where RAM allows), the coquille built there.
+- [x] A never-measured build started with every core and froze the 2 GB VM before the first watch turn:
+      it now starts on what the memory left allows at 1 GB a job (`UNMEASURED_JOB_MB`, test red then green).
+- [ ] Watch faster than once a second on Linux: a PSI trigger (kernel Documentation/accounting/psi.rst,
+      poll() on /proc/pressure/memory wakes on a stall threshold) instead of the 1 s turn.
+- [ ] A build that gave way is admitted again at once, often while the eater still holds the memory: it
+      restarts on 1 job and keeps 1 job when the memory comes back. Raise its jobs again when room returns.
+- [ ] The jobs one build gets are fixed for its run: a build that started alone keeps every core when
+      others arrive (they get the rest). Measured fair enough on the PC; prove on a small machine.
 
 ## 1. Prove what is not proven yet (each a test that goes red)
 - [ ] F8 ceiling: a build over `ceiling-mb` exits 5 (door test with a tiny ceiling and a real tiny crate).

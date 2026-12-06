@@ -94,6 +94,114 @@ pub fn cut_after_room(ran: bool, cleared: bool, grace_used: bool) -> (bool, bool
     }
 }
 
+// ───────────────────────── The arbiter: as many builds as the machine holds, never more ─────────────────────────
+// Operator, 06/12/2026: a small machine runs the most projects at once, each as fast as it can, and the human
+// always wins. forge NEVER predicts what the human does (infinite): it reads what the kernel measures NOW
+// (RAM available, Linux memory pressure) and gives way. A project's need is MEASURED on THIS machine (peak of
+// its last build, per job), never typed: the same project needs more or less on another machine.
+
+/// What one more build may start with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admit {
+    /// Start with this many cargo jobs (at least 1), reserving `jobs × need per job`.
+    Start { jobs: u32 },
+    /// Not enough room beside the builds running: wait for one of them to end (the kernel wakes the waiter).
+    Wait,
+}
+
+/// A project's need on THIS machine, measured by its last lone build (MB): its biggest single process (what
+/// one more cargo job costs) and the whole build's peak (a build rarely runs all its jobs at once).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Need {
+    pub per_job_mb: u64,
+    pub whole_mb: u64,
+}
+
+impl Need {
+    /// What a build with `jobs` jobs reserves: never more than its measured peak, never less than one job.
+    /// ⚠️ NOT jobs × per job alone: measured 06/12/2026, assay reserved 6.3 GB that way for a build that took a
+    /// few hundred MB, and a 4th project waited for RAM nobody used.
+    pub fn reserve(self, jobs: u32) -> u64 {
+        (self.per_job_mb * u64::from(jobs.max(1))).min(self.whole_mb).max(self.per_job_mb)
+    }
+}
+
+/// One more build of a project whose need is `need` (`None` = never measured on this machine).
+/// `room_mb` = RAM available now − the machine's reserve − what the running builds reserved and may still take.
+/// ⚠️ A build ALONE always starts (1 job at least): refusing it would never finish anything; the pressure
+/// watch then halves its jobs. A never-measured project starts only ALONE (its first build is its measure).
+pub fn admit(room_mb: u64, running: usize, need: Option<Need>, cores: u32) -> Admit {
+    let cores = cores.max(1);
+    match need {
+        // Never measured: alone, on what the memory left allows at UNMEASURED_JOB_MB a job (1 at least).
+        None if running == 0 => Admit::Start { jobs: (room_mb / UNMEASURED_JOB_MB).clamp(1, u64::from(cores)) as u32 },
+        None => Admit::Wait,
+        Some(n) => {
+            // Its whole peak fits: every core. Otherwise as many jobs as fit, one job's cost each.
+            let fits = if n.reserve(cores) <= room_mb { cores } else { (room_mb / n.per_job_mb.max(1)).min(u64::from(cores)) as u32 };
+            if fits >= 1 {
+                Admit::Start { jobs: fits }
+            } else if running == 0 {
+                Admit::Start { jobs: 1 }
+            } else {
+                Admit::Wait
+            }
+        }
+    }
+}
+
+/// Memory pressure as the kernel tells it: RAM available under the machine's reserve, or (Linux) tasks stalled
+/// on memory more than `PRESSURE_FULL_PCT` of the last 10 s (`/proc/pressure/memory`, "full avg10"): the
+/// machine is swapping, every program slows down. `None` readings never count as pressure (said, not guessed).
+pub fn pressure(ram_mb: Option<u64>, reserve_mb: u64, full_avg10: Option<f64>) -> bool {
+    ram_mb.is_some_and(|r| reserve_mb > 0 && r < reserve_mb) || full_avg10.is_some_and(|p| p > PRESSURE_FULL_PCT)
+}
+
+/// Share of the last 10 s where EVERY task waited on memory, above which the machine is thrashing (%).
+pub const PRESSURE_FULL_PCT: f64 = 1.0;
+
+/// What one job of a NEVER-measured project is assumed to cost (MB), until its first build measures it.
+/// ⚠️ Prudent on purpose: measured 06/12/2026, the coquille's first build on every core of a 2 GB machine
+/// stalled it (SSH unreachable) before the first watch turn. Too high only slows a first build; too low
+/// freezes a small machine.
+pub const UNMEASURED_JOB_MB: u64 = 1024;
+
+/// "full avg10" of `/proc/pressure/memory` (kernel Documentation/accounting/psi.rst: lines `some ...` and
+/// `full avg10=X avg60=Y avg300=Z total=N`). `None` when absent or unreadable.
+pub fn psi_full_avg10(text: &str) -> Option<f64> {
+    text.lines().find(|l| l.starts_with("full "))?.split_whitespace().find_map(|w| w.strip_prefix("avg10="))?.parse().ok()
+}
+
+/// What a build under pressure does. `youngest` = it started last among the running builds (it lost the
+/// least work); `alone` = no other build runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Yield {
+    /// Keep going (an older build, or nothing smaller to try).
+    Keep,
+    /// Stop the tree and start again with this many jobs once admitted (cargo keeps what was compiled).
+    Retry { jobs: u32 },
+}
+
+pub fn on_pressure(youngest: bool, alone: bool, jobs: u32) -> Yield {
+    if !youngest || (alone && jobs <= 1) {
+        Yield::Keep
+    } else {
+        Yield::Retry { jobs: if alone { (jobs / 2).max(1) } else { jobs } }
+    }
+}
+
+/// Need per job measured from one build: RAM available at start minus the lowest seen during it, over its
+/// jobs. `None` when nothing was measured. Kept ONLY when the build ran alone or nothing was known yet:
+/// builds beside it would be counted as its own (an over-estimate, safe, replaced by the next lone build).
+pub fn measured_per_job(start_mb: u64, lowest_mb: u64, jobs: u32, alone: bool, known: Option<u64>) -> Option<u64> {
+    let used = start_mb.saturating_sub(lowest_mb);
+    if used == 0 || (!alone && known.is_some()) {
+        return known;
+    }
+    Some(used.div_ceil(u64::from(jobs.max(1))).max(1))
+}
+
+
 /// File written in a build directory after each build: its mtime is "last built" for eviction.
 pub const STAMP: &str = ".forge-last";
 /// File of the library cache holding the fingerprint it was written under.
@@ -142,5 +250,54 @@ mod tests {
         assert!(cache_leaves_out("release\\incremental"));
         assert!(cache_leaves_out(STAMP));
         assert!(!cache_leaves_out("debug/deps/libfoo.rlib"));
+    }
+
+    #[test]
+    fn the_arbiter_fills_the_machine_and_never_more() {
+        // Room for 3 jobs of 1000 MB on 16 cores: 3 jobs. Room for 0 beside a running build: wait.
+        let big = Some(Need { per_job_mb: 1000, whole_mb: 99_000 });
+        assert_eq!(admit(3500, 2, big, 16), Admit::Start { jobs: 3 });
+        assert_eq!(admit(500, 1, big, 16), Admit::Wait);
+        // Never more jobs than cores; alone always starts, even with no room (pressure halves it later).
+        assert_eq!(admit(99_000, 0, Some(Need { per_job_mb: 100, whole_mb: 99_000 }), 8), Admit::Start { jobs: 8 });
+        assert_eq!(admit(0, 0, big, 8), Admit::Start { jobs: 1 });
+        // A build whose whole peak fits gets every core, though jobs × per job would not fit.
+        let small = Need { per_job_mb: 200, whole_mb: 600 };
+        assert_eq!(admit(700, 3, Some(small), 32), Admit::Start { jobs: 32 });
+        assert_eq!(small.reserve(32), 600);
+        assert_eq!(small.reserve(2), 400);
+        assert_eq!(Need { per_job_mb: 200, whole_mb: 50 }.reserve(4), 200, "never less than one job");
+        // Never measured here: alone (its measure), on 1 GB a job, never beside another build.
+        assert_eq!(admit(99_000, 0, None, 4), Admit::Start { jobs: 4 });
+        assert_eq!(admit(99_000, 1, None, 4), Admit::Wait);
+        assert_eq!(admit(1500, 0, None, 4), Admit::Start { jobs: 1 }, "a small machine: one job, never every core");
+        assert_eq!(admit(0, 0, None, 4), Admit::Start { jobs: 1 });
+    }
+
+    #[test]
+    fn pressure_is_what_the_kernel_says_never_a_guess() {
+        assert!(pressure(Some(900), 1000, None));
+        assert!(!pressure(Some(900), 0, None), "no reserve declared: RAM alone never counts");
+        assert!(!pressure(None, 1000, None), "unread is not pressure");
+        let psi = "some avg10=12.50 avg60=3.00 avg300=1.00 total=1\nfull avg10=4.20 avg60=1.00 avg300=0.10 total=2\n";
+        assert_eq!(psi_full_avg10(psi), Some(4.2));
+        assert!(pressure(Some(9000), 1000, psi_full_avg10(psi)));
+        assert_eq!(psi_full_avg10("some avg10=1.00\n"), None);
+    }
+
+    #[test]
+    fn under_pressure_the_youngest_gives_way_and_a_lone_build_shrinks() {
+        assert_eq!(on_pressure(false, false, 4), Yield::Keep, "an older build keeps its work");
+        assert_eq!(on_pressure(true, false, 4), Yield::Retry { jobs: 4 }, "the youngest waits for room, same jobs");
+        assert_eq!(on_pressure(true, true, 4), Yield::Retry { jobs: 2 }, "alone: half the jobs");
+        assert_eq!(on_pressure(true, true, 1), Yield::Keep, "alone with 1 job: nothing smaller (floors decide)");
+    }
+
+    #[test]
+    fn the_need_is_measured_alone_and_never_overwritten_by_a_crowded_build() {
+        assert_eq!(measured_per_job(8000, 5000, 3, true, None), Some(1000));
+        assert_eq!(measured_per_job(8000, 5000, 3, false, Some(700)), Some(700), "crowded: keep the lone measure");
+        assert_eq!(measured_per_job(8000, 5000, 3, false, None), Some(1000), "nothing known: a safe over-estimate");
+        assert_eq!(measured_per_job(8000, 9000, 3, true, Some(700)), Some(700), "nothing used: keep");
     }
 }

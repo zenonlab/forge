@@ -6,13 +6,13 @@ what the others left on the RAM disk, so nobody could evict what sleeps, and eve
 
     forge build --tests -q -p x      any cargo command, its arguments passed as they are
     forge test -q -p x               (build the tests first, in a separate call)
-    forge --status                   settings, what the machine has left, idle projects, the lock
+    forge --status                   settings, what the machine has left, the project's need, builds running
     forge --print-target             the build directory alone, for scripts that run what they built
     forge --check                    the settings read whole
-    forge --hold-lock                the machine lock alone, held until stdin closes (wrappers)
+    forge --hold-lock                one build place alone, held until stdin closes (wrappers)
 
-Exit codes: cargo's own; 4 refused (lock held, drive missing, settings); 5 over the size ceiling;
-6 over the time budget (cargo's own tree stopped); 7 cut under a floor. 4 and 6 are the codes of the
+Exit codes: cargo's own; 4 refused (drive missing, settings, floors before start); 5 over the size
+ceiling; 6 over the time budget (cargo's own tree stopped); 7 cut under a floor or memory pressure. 4 and 6 are the codes of the
 scripts forge replaced: their callers kept working unchanged.
 
 ## Settings: two files, every key required
@@ -30,9 +30,9 @@ scripts forge replaced: their callers kept working unchanged.
 | `workdir` | where cargo runs, relative to `forge.conf` |
 | `target` | the build directory (`CARGO_TARGET_DIR`) |
 | `temp` | TEMP, TMP and TMPDIR of the build |
-| `lock` | the machine-wide lock: a Windows kernel mutex name; a `flock` file on Unix |
+| `lock` | the machine's arbiter lock (a Windows kernel mutex name; a `flock` file on Unix) and the stem of its build places |
 | `budget-s` | wall-clock budget of one cargo run |
-| `floor-disk-mb`, `floor-ram-mb`, `floor-commit-mb` | floors, 0 = not watched |
+| `floor-disk-mb`, `floor-ram-mb`, `floor-commit-mb` | floors, 0 = not watched; `floor-ram-mb` is also the memory kept for the human (a machine key) |
 | `ceiling-mb` | size ceiling of the build directory without `incremental`, or `none` |
 | `cache` | library cache folder (survives the RAM disk), or `none` |
 | `evict-root` | folder of every project's build directory, or `none` (never evict) |
@@ -41,10 +41,10 @@ scripts forge replaced: their callers kept working unchanged.
 | `linux` | how this machine runs a Linux command: `none` (directly) or a prefix (`wsl -d archlinux -u root --`); `{linux}` in any value is replaced by it |
 
 `runner` is for a build that runs elsewhere (a WSL distribution, a container) while the floors that
-matter are this machine's: forge keeps the lock, floors, budget and eviction here. Every child sees
-`FORGE_LOCK_HELD=<lock>` (carried across WSL by `WSLENV` on Windows): a wrapper that takes the same lock
-must not take it again, or it waits for itself. `forge --hold-lock` believes that claim only while the
-lock is really held, so a stale variable never lets a second build through.
+matter are this machine's: forge keeps the place, floors, budget and eviction here. Every child sees
+`FORGE_LOCK_HELD=<place>` and `CARGO_BUILD_JOBS=<jobs>` (carried across WSL by `WSLENV` on Windows): a
+wrapper must not take a place again, or it waits for itself. `forge --hold-lock` believes that claim only
+while that place is really held, so a stale variable never lets an extra build through.
 
 A build dies with forge, however forge dies (Ctrl-C, `timeout`, `kill -9`): on Unix a guard (`forge --guard`,
 started by forge, never by hand) leads the build's process group and kills it when its pipe from forge
@@ -52,15 +52,32 @@ closes; on Windows forge sits in a job object the kernel closes with it. No orph
 
 ## A plain `cargo` under the same lock (Linux, WSL)
 `sudo sh tools/cargo-lock.sh` wraps the distribution's `/usr/bin/cargo`: every cargo (an agent, an editor, a
-script) waits for the machine lock through `forge --hold-lock` (`forge.exe` first under WSL: the Windows
-lock, shared with every build of the PC), and holds it until the last process of the build is gone, killed
-included. No forge or no lock = refused with 4, never run unlocked. A pacman hook reinstalls it after a rust
+script) takes a build place through `forge --hold-lock` (`forge.exe` first under WSL: the Windows places,
+shared with every build of the PC), and holds it until the last process of the build is gone, killed
+included. Its need is unknown to forge, so it runs ALONE: it waits for the builds running, and the others
+wait for it. No forge = refused with 4, never run outside the arbiter. A pacman hook reinstalls it after a rust
 upgrade; `CARGO_LOCK_JOBS` caps the jobs (default 4). `sudo sh tools/cargo-lock-test.sh <user>` proves it on
 the machine (held while cargo runs, freed on kill, shared between users); the CI runs both on Linux.
 
-## Memory: one machine, one RAM disk, many projects
-- One build at a time on the machine: the lock is the kernel's, released if forge dies. On Windows it is
-  the same mutex Nekora and the coquille's WSL cargo wrapper take: no two builds share the RAM disk.
+## Memory: as many builds at once as the machine holds, never more
+- ONE arbiter per machine: under the `lock` (held a few ms), forge reads the memory left (Windows: the
+  smaller of RAM available and commit left; Unix: RAM available) and the builds running, each holding a
+  kernel lock ("place", one per core) with a note of what it reserved. Room = memory left minus
+  `floor-ram-mb` minus what the others reserved and have not taken yet. A place is released when its build
+  ends or dies; a waiting build sleeps on the oldest running place: the kernel wakes it, never a timer.
+- A project's need is MEASURED on each machine by its last lone build (`forge --status`): one job's
+  biggest process (Windows: the job object's PeakProcessMemoryUsed; Unix: getrusage of the children) and
+  the whole build's peak (Windows: PeakJobMemoryUsed; else RAM sampled each second). It reserves the
+  smaller of jobs x one job and its whole peak; its whole peak fits = every core, otherwise as many jobs
+  as fit (`CARGO_BUILD_JOBS`). Never measured = it runs alone, on 1 GB a job (its first build is its
+  measure; every core on a 2 GB machine froze it before the first watch turn, 06/12/2026). Measured
+  06/12/2026 on the PC: 4 projects at once, 12 jobs each, nobody waited.
+- Builds run at the LOWEST priority (`nice -n 19`; Windows BELOW_NORMAL): the human's programs come first.
+- Memory pressure (memory left under `floor-ram-mb`, or Linux PSI "full avg10" above 1 %): the YOUNGEST
+  build gives way (its tree stopped, it starts again once admitted; cargo keeps what it compiled), the
+  older ones keep their work. Alone, it halves its jobs; alone with one job and still under pressure, it
+  is cut (7): the machine cannot hold that build, and it never thrashes the machine. Measured 06/12/2026:
+  a 2.5 GB eater started beside a build made it give way within 1.2 s, then it finished (code 0).
 - Floors are checked before cargo starts and every second while it runs. Under a floor forge first gives
   room back by evicting IDLE projects' build directories, least recently built first (the `.forge-last`
   stamp), never its own, never `tmp`; a turn that evicted something never cuts. Then it runs `make-room`,
@@ -74,8 +91,10 @@ the machine (held while cargo runs, freed on kill, shared between users); the CI
 
 ## Layout
 - `crates/forge-config`: the two-layer settings (pure).
-- `crates/forge-decide`: floors, eviction order, fingerprint, what the cache leaves out, exit codes (pure).
-- `crates/forge-os`: the ONLY OS knowledge (lock, memory and disk counters, process group, tree copy).
+- `crates/forge-decide`: floors, admission, pressure, who gives way, eviction order, fingerprint, what the
+  cache leaves out, exit codes (pure).
+- `crates/forge-os`: the ONLY OS knowledge (lock, places, need files, peaks, memory, PSI and disk counters,
+  priority, process group, tree copy).
 - `crates/forge`: the binary, which only assembles; `tests/door.rs` drives the real binary.
 - `crates/stack-plan` (pure) and `crates/stack`: the installer and checker of the project stack.
 
