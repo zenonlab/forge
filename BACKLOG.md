@@ -66,6 +66,16 @@ sleeps on it.
       ones red, nothing found red. Seen red: no exception file => 3 lines on the unequipped repository.
       Wired as a session-start hook of the operator's machine (`--hook`). Not yet seen through a real
       session start (a session launch exceeds the 10 s command ceiling): the next session shows it.
+- [x] Speed, before => after (06/12, measured): machine lock per cargo 240 => 44 ms (WSL), 22 ms on native
+      Linux; one coquille piece retouched and rebuilt through forge 4.1 (29/11) => 3.8 s, of which 2.4 s
+      is a build with nothing changed (cargo 1.2 s of it); forge's own test suite under 1 s; fleet check
+      1.5 s for 8 repositories (Windows), 4.1 s from WSL (drvfs reads).
+- [x] Fleet guard on native Linux (06/12, bench VM): installed by arch-config/outils/poser-forge.sh (now forge +
+      stack + assay: without assay every `stack check` and stack hook was red there), `stack fleet` green on
+      an equipped repository (19 ms) and red on a bare Rust repository.
+- [ ] assay's `identity` gate reads the account name as a personal word: on the bench VM (account `arch`) it
+      flags forge's own tests (`wsl -d arch`), so every public repository is red for that account. Either
+      a bench account that is not a common word, or `arch` declared generic in assay, with its test.
 - [x] Under WSL the door is Windows' forge: `tools/cargo-lock.sh` now links `forge` to the `forge.exe` it
       measured (06/12: the fleet check found a Linux forge there without a machine file, every check
       refused). `cargo-lock-test.sh` is red on a stray forge (seen), green after the install.
