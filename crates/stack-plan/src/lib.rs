@@ -155,6 +155,39 @@ pub fn foreign_lines(message: &[u8]) -> Vec<usize> {
         .collect()
 }
 
+/// Lines (1-based) of a public commit message naming a co-author or a session (`Co-Authored-By:`,
+/// `<word>-Session:`, any case): a public commit carries the publishing identity only.
+pub fn private_trailers(message: &str) -> Vec<usize> {
+    message
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| {
+            let l = l.to_ascii_lowercase();
+            l.starts_with("co-authored-by:") || l.split_once(':').is_some_and(|(k, _)| k.ends_with("-session") && k.chars().all(|c| c.is_ascii_lowercase() || c == '-'))
+        })
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+/// The HTTP header git sends to push with a token (GitHub's `x-access-token` basic form).
+/// ⚠️ It travels through `GIT_CONFIG_*` variables, NEVER a `-c` argument: an argument is readable by every
+/// process of the machine (process list), the environment of a child is not.
+pub fn basic_auth(token: &str) -> String {
+    format!("Authorization: Basic {}", base64(format!("x-access-token:{token}").as_bytes()))
+}
+
+fn base64(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::new();
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            s.push(if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    s
+}
+
 /// The project name forge and the stack give a folder: letters, digits, `-`, `_` kept, others `-`.
 pub fn project_name(folder: &str) -> String {
     folder.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' }).collect()
@@ -184,6 +217,19 @@ pub fn initial_conf(public: bool, clean: &[&str], dirty: &[(&str, usize)], build
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_matches_the_standard_vectors_and_the_header_form() {
+        assert_eq!([base64(b"M"), base64(b"Ma"), base64(b"Man"), base64(b"")], ["TQ==", "TWE=", "TWFu", ""]);
+        assert_eq!(basic_auth("t"), "Authorization: Basic eC1hY2Nlc3MtdG9rZW46dA==");
+    }
+
+    #[test]
+    fn co_author_and_session_lines_are_found_any_case_and_nothing_else() {
+        let m = "Add a door\n\nCo-Authored-By: someone <a@b.c>\nmeasured: x\nclaude-SESSION: https://x\nRe-session note: fine";
+        assert_eq!(private_trailers(m), vec![3, 5]);
+        assert!(private_trailers("Add a door\n\nThe session: kept\n").is_empty());
+    }
 
     #[test]
     fn an_older_stack_line_is_replaced_in_place_never_doubled() {

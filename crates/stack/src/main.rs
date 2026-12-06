@@ -3,6 +3,7 @@
 //!   stack install --public | --private [--build-own "<reason>"]   writes what is missing, never overwrites
 //!   stack check                                                    0 = everything there and green, 1 = said
 //!   stack hook pre-commit | stack hook commit-msg <file>           what the git hooks run
+//!   stack publish <message file>                                   the tree as one public commit (see `publish`)
 //! What a project carries: `forge.conf` (compiles through forge) or a declared own build; `stack.conf`
 //! (visibility, gates, commit language); `.githooks/pre-commit` running `assay gates --only <gates>`;
 //! `.githooks/commit-msg` refusing a non-English message where declared; `core.hooksPath`; hooks kept LF.
@@ -194,8 +195,7 @@ fn hook(args: &[String]) -> Result<i32, String> {
             if c.gates.is_empty() {
                 return Ok(0);
             }
-            let st = Command::new("assay").args(["gates", "--only", &c.gates.join(",")]).current_dir(&root).stdin(Stdio::null()).status().map_err(|e| format!("REFUSED: assay not on PATH ({e})"))?;
-            Ok(if st.success() { 0 } else { 1 })
+            Ok(if gates_pass(&root, &c.gates)? { 0 } else { 1 })
         }
         Some("commit-msg") => {
             let file = args.get(1).ok_or("REFUSED: commit-msg needs the message file")?;
@@ -218,13 +218,94 @@ fn hook(args: &[String]) -> Result<i32, String> {
     }
 }
 
+/// `assay gates --only <gates>` in `dir`, output shown: Ok(true) = clean.
+fn gates_pass(dir: &Path, gates: &[String]) -> Result<bool, String> {
+    let st = Command::new("assay").args(["gates", "--only", &gates.join(",")]).current_dir(dir).stdin(Stdio::null()).status().map_err(|e| format!("REFUSED: assay not on PATH ({e})"))?;
+    Ok(st.success())
+}
+
+/// git with the push token in its environment only (see `stack_plan::basic_auth`).
+fn git_authed(root: &Path, header: &str, args: &[&str]) -> Result<(), String> {
+    let st = Command::new("git").args(args).current_dir(root).stdin(Stdio::null())
+        .envs([("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "http.extraHeader"), ("GIT_CONFIG_VALUE_0", header)])
+        .status().map_err(|e| e.to_string())?;
+    if st.success() { Ok(()) } else { Err(format!("REFUSED: git {} failed (token, URL or network)", args[0])) }
+}
+
+/// `stack publish <message file>`: the current tree as ONE commit on top of the public main, under the
+/// publishing identity. The working history NEVER leaves the machine (its authors and messages are
+/// private). Nothing is pushed unless the tree AND the message pass every gate of the project.
+/// Settings, required, never guessed: git config `stack.publishUrl`, `stack.publishName`,
+/// `stack.publishEmail`; environment `STACK_PUBLISH_TOKEN` (never stored in git) and
+/// `PERSONAL_DATA_GUARD_TERMS_FILE` (the private list the private-word gate reads).
+fn publish(args: &[String]) -> Result<i32, String> {
+    let root = repo_root()?;
+    let text = std::fs::read_to_string(root.join("stack.conf")).map_err(|_| "REFUSED: no stack.conf at the repository root (stack install)".to_string())?;
+    let c = stack_plan::parse(&text)?;
+    if !c.public {
+        return Err("REFUSED: stack.conf declares this project private; only a public project is published".into());
+    }
+    let file = args.first().ok_or("REFUSED: give the public commit message file (stack publish <file>)")?;
+    let msg = std::fs::read_to_string(file).map_err(|e| format!("REFUSED: {file} unreadable ({e})"))?;
+    let cfg = |k: &str| git(&root, &["config", k]).filter(|s| !s.is_empty()).ok_or_else(|| format!("REFUSED: git config {k} is unset"));
+    let (url, name, email) = (cfg("stack.publishUrl")?, cfg("stack.publishName")?, cfg("stack.publishEmail")?);
+    let token = std::env::var("STACK_PUBLISH_TOKEN").ok().filter(|t| !t.is_empty()).ok_or("REFUSED: STACK_PUBLISH_TOKEN is unset")?;
+    if !std::env::var_os("PERSONAL_DATA_GUARD_TERMS_FILE").is_some_and(|p| Path::new(&p).is_file()) {
+        return Err("REFUSED: PERSONAL_DATA_GUARD_TERMS_FILE unset or unreadable (the private-word gate needs it)".into());
+    }
+    if git(&root, &["status", "--porcelain"]).is_none_or(|s| !s.is_empty()) {
+        return Err("REFUSED: uncommitted changes: commit them first (the pre-commit hook judges them)".into());
+    }
+    let trailers = stack_plan::private_trailers(&msg);
+    if !trailers.is_empty() {
+        return Err(format!("REFUSED: message lines {trailers:?} name a co-author or a session: a public message carries neither"));
+    }
+    let foreign = stack_plan::foreign_lines(msg.as_bytes());
+    if !foreign.is_empty() {
+        return Err(format!("REFUSED: message lines {foreign:?} are not English"));
+    }
+    // The message is judged like a tracked file: a throwaway repository holding only that text.
+    let scan = std::env::temp_dir().join(format!("stack-publish-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scan);
+    std::fs::create_dir_all(&scan).map_err(|e| e.to_string())?;
+    std::fs::write(scan.join("message.txt"), &msg).map_err(|e| e.to_string())?;
+    let judged = git(&scan, &["init", "-q"]).and(git(&scan, &["add", "message.txt"])).ok_or("REFUSED: cannot prepare the message check".to_string()).and_then(|_| gates_pass(&scan, &c.gates));
+    let _ = std::fs::remove_dir_all(&scan);
+    if !judged? {
+        return Err("REFUSED: the message fails the gates (read above)".into());
+    }
+    if !gates_pass(&root, &c.gates)? {
+        return Err("REFUSED: the tree fails the gates (read above)".into());
+    }
+    let header = stack_plan::basic_auth(&token);
+    git_authed(&root, &header, &["fetch", "-q", &url, "main"])?;
+    let parent = git(&root, &["rev-parse", "FETCH_HEAD"]).ok_or("REFUSED: no public main fetched")?;
+    if git(&root, &["rev-parse", &format!("{parent}^{{tree}}")]) == git(&root, &["rev-parse", "HEAD^{tree}"]) {
+        return Err("REFUSED: nothing to publish: the public tree is already this one".into());
+    }
+    let mut child = Command::new("git").args(["commit-tree", "HEAD^{tree}", "-p", &parent]).current_dir(&root)
+        .envs([("GIT_AUTHOR_NAME", &name), ("GIT_AUTHOR_EMAIL", &email), ("GIT_COMMITTER_NAME", &name), ("GIT_COMMITTER_EMAIL", &email)])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    use std::io::Write;
+    child.stdin.take().ok_or("no stdin")?.write_all(msg.as_bytes()).map_err(|e| e.to_string())?;
+    let o = child.wait_with_output().map_err(|e| e.to_string())?;
+    let commit = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    if !o.status.success() || commit.is_empty() {
+        return Err("REFUSED: git commit-tree failed".into());
+    }
+    git_authed(&root, &header, &["push", "-q", &url, &format!("{commit}:refs/heads/main")])?;
+    say(&format!("published {commit} on top of {parent}"));
+    Ok(0)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
         Some("install") => install(&args[1..]),
         Some("check") => check(),
         Some("hook") => hook(&args[1..]),
-        _ => Err("usage: stack install --public|--private [--build-own <reason>] | stack check | stack hook <pre-commit|commit-msg file>".into()),
+        Some("publish") => publish(&args[1..]),
+        _ => Err("usage: stack install --public|--private [--build-own <reason>] | stack check | stack hook <pre-commit|commit-msg file> | stack publish <message file>".into()),
     };
     std::process::exit(match r {
         Ok(c) => c,
