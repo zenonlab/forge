@@ -20,8 +20,10 @@ changing its clause in the same commit.
   the door wait test (its first build is its measure).
 - F2c. Memory pressure (memory left under `floor-ram-mb`, or Linux PSI full avg10 above 1 %): the youngest
   build gives way ("GAVE WAY: ...", its tree stopped, admitted again with the same jobs, or half alone);
-  an older one keeps its work; alone with 1 job = cut (7) only when its reserve is eaten or full avg10
-  stays at 60 % for 30 s (systemd-oomd's defaults), else it keeps going. Tests:
+  an older one keeps its work; alone with 1 job = cut (7) only when full avg10 stays at 60 % for 30 s
+  (systemd-oomd's defaults) or, with no kernel stall reading (Windows, macOS), its reserve is eaten; else it
+  keeps going. Linux: every build runs with `oom_score_adj` 1000 (the kernel's first victim). Tests:
+  `door::the_build_is_the_kernels_first_victim_on_memory_exhaustion`,
   `forge-decide::under_pressure_the_youngest_gives_way_and_a_lone_build_shrinks`,
   `forge-decide::a_lone_build_is_cut_only_where_the_os_own_killer_would_act`,
   `forge-decide::pressure_is_what_the_kernel_says_never_a_guess`; the wiring: measured (README, Memory).
@@ -54,7 +56,8 @@ changing its clause in the same commit.
   `door::make_room_runs_before_a_floor_refusal_and_is_named`,
   `forge-decide::making_room_grants_one_turn_of_grace_then_cuts`.
 - F13. `forge --hold-lock` reads only the machine file's `lock` (`FORGE_LOCK` wins), is admitted by the
-  arbiter as a never-measured build (alone; the kernel wakes it, no polling), prints `HELD`, holds its
+  arbiter as a never-measured build (alone; the kernel wakes it, no polling), prints `HELD <jobs>` (the
+  arbiter's jobs, applied by the cargo wrapper), holds its
   place until stdin closes. A `FORGE_LOCK_HELD` naming a place of this lock is believed only while that
   place is held (`HELD (by forge)`); a stale one takes a place.
   On Unix the lock file is opened for reading when it exists, so every user shares it. Tests:

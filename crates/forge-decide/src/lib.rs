@@ -190,11 +190,16 @@ pub enum Yield {
 pub const CUT_FULL_PCT: f64 = 60.0;
 pub const CUT_FULL_FOR_S: u64 = 30;
 
-/// Whether a lone build on ONE job (nothing smaller to try) is cut: the machine's reserve is being eaten
-/// (memory left under `floor-ram-mb`), or the kernel has stalled every task `CUT_FULL_PCT` of the time for
-/// `CUT_FULL_FOR_S` (`high_for_s` = seconds full avg10 has stayed at or above it). Otherwise it keeps going.
-pub fn cut_alone(reserve_eaten: bool, high_for_s: Option<u64>) -> bool {
-    reserve_eaten || high_for_s.is_some_and(|s| s >= CUT_FULL_FOR_S)
+/// Whether a lone build on ONE job (nothing smaller to try) is cut: the kernel has stalled every task
+/// `CUT_FULL_PCT` of the time for `CUT_FULL_FOR_S` (`high_for_s` = seconds full avg10 has stayed at or above
+/// it), or, ONLY where the kernel reports no stall (`kernel_watches` false: Windows, macOS), the machine's
+/// reserve is being eaten (memory left under `floor-ram-mb`). Otherwise it keeps going.
+/// ⚠️ NEVER the reserve alone where the kernel watches: measured 06/12/2026 on the 2 GB bench VM, the coquille
+/// alone on one job was cut at 217 MB left (reserve 256) with full avg10 under 1 %: thrown away 234 s in, on a
+/// machine that held it. There the kernel's own last resort is aimed at the build (oom_score_adj 1000, forge-os
+/// `start`): on true exhaustion the kernel kills the build, never the human's programs.
+pub fn cut_alone(reserve_eaten: bool, kernel_watches: bool, high_for_s: Option<u64>) -> bool {
+    (reserve_eaten && !kernel_watches) || high_for_s.is_some_and(|s| s >= CUT_FULL_FOR_S)
 }
 
 pub fn on_pressure(youngest: bool, alone: bool, jobs: u32) -> Yield {
@@ -310,10 +315,12 @@ mod tests {
 
     #[test]
     fn a_lone_build_is_cut_only_where_the_os_own_killer_would_act() {
-        assert!(!cut_alone(false, None), "no stall at all: keep");
-        assert!(!cut_alone(false, Some(CUT_FULL_FOR_S - 1)), "a stall not yet held 30 s: keep");
-        assert!(cut_alone(false, Some(CUT_FULL_FOR_S)), "held at 60 % for 30 s: cut");
-        assert!(cut_alone(true, None), "the machine's reserve eaten: cut");
+        assert!(!cut_alone(false, true, None), "no stall at all: keep");
+        assert!(!cut_alone(false, true, Some(CUT_FULL_FOR_S - 1)), "a stall not yet held 30 s: keep");
+        assert!(cut_alone(false, true, Some(CUT_FULL_FOR_S)), "held at 60 % for 30 s: cut");
+        assert!(cut_alone(true, false, None), "no kernel stall reported (Windows, macOS), reserve eaten: cut");
+        assert!(!cut_alone(true, true, None), "the kernel watches and reports no stall: the reserve alone never cuts (VM, 217 MB, 06/12)");
+        assert!(cut_alone(true, true, Some(CUT_FULL_FOR_S)), "the kernel watches and the stall is held: cut");
         assert!(pressure(None, 0, Some(1.1)) && CUT_FULL_PCT > 1.1, "1.1 % (VM, 06/12) gives way, never cuts");
     }
 

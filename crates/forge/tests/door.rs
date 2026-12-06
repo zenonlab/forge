@@ -167,6 +167,18 @@ fn print_env_runner() -> &'static str {
     if cfg!(windows) { "runner cmd /c set" } else { "runner printenv" }
 }
 
+/// On true memory exhaustion the kernel kills the BUILD first, never the human's programs (forge-os `start`).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_build_is_the_kernels_first_victim_on_memory_exhaustion() {
+    let d = scratch("oom");
+    conf(&d, &d.join("target"), &lock_name("oom"), "runner cat");
+    let o = forge(&d, &["/proc/self/oom_score_adj"], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "1000", "{}", said(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn the_runner_replaces_cargo_and_is_told_the_lock_is_held() {
     let d = scratch("runner");

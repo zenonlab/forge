@@ -376,6 +376,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         let mut lowest = adm.start_ram;
         let mut crowded = !adm.alone;
         let mut high_since: Option<Instant> = None;
+        let mut kernel_told = false;
         let mut end = |m: &str| {
             guard.stop();
             let _ = rx.recv_timeout(Duration::from_secs(5));
@@ -419,10 +420,26 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                     journal(s, l);
                 }
                 if given.is_empty() && let Some(c) = forge_decide::crossed(forge_os::reading(&target), f) {
-                    let ram_low = forge_decide::pressure(forge_os::memory_left(forge_os::reading(&target)), s.floor_ram_mb, None);
+                    let now = forge_os::reading(&target);
+                    let ram_low = forge_decide::pressure(forge_os::memory_left(now), s.floor_ram_mb, None);
+                    // Only the RAM reserve crossed, alone, where the kernel reports stalls (Linux): the kernel
+                    // decides, never this floor alone (forge_decide::cut_alone; measured on the 2 GB VM).
+                    let kernel_decides = ram_low && others.is_empty() && psi.is_some() && forge_decide::crossed(now, forge_decide::Floors { ram_mb: 0, ..f }).is_none();
+                    let held_s = high_since.map(|t| t.elapsed().as_secs());
                     if ram_low && !others.is_empty() {
                         // Several builds: the youngest gives way, the older ones keep their work (no cut).
                         gave_way = yield_now(c);
+                    } else if kernel_decides && grace_used {
+                        // make-room already ran once in this run: never again each second while the kernel decides.
+                        gave_way = yield_now(c.clone());
+                        if gave_way.is_none() && forge_decide::cut_alone(true, true, held_s) {
+                            end(&format!("CUT: {c}, and the kernel stalled every task {} % of the time for {} s: this machine cannot hold this build", forge_decide::CUT_FULL_PCT, forge_decide::CUT_FULL_FOR_S));
+                            return CUT;
+                        }
+                        if gave_way.is_none() && !kernel_told {
+                            say(&format!("{c} with a single job: the kernel decides (cut at a stall of {} % held {} s; on true exhaustion it kills this build first)", forge_decide::CUT_FULL_PCT, forge_decide::CUT_FULL_FOR_S));
+                            kernel_told = true;
+                        }
                     } else {
                         let (ran, cleared) = make_room(s, &work, &target);
                         let (cut, g) = forge_decide::cut_after_room(ran, cleared, grace_used);
@@ -430,7 +447,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                         if cut {
                             let c = forge_decide::crossed(forge_os::reading(&target), f).unwrap_or_else(|| "a floor".into());
                             gave_way = if ram_low { yield_now(c.clone()) } else { None };
-                            if gave_way.is_none() {
+                            if gave_way.is_none() && !(kernel_decides && !forge_decide::cut_alone(true, true, held_s)) {
                                 end(&format!("CUT: {c}; cargo's own process tree was stopped"));
                                 return CUT;
                             }
@@ -445,7 +462,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 // stall held, forge_decide::cut_alone): this machine cannot hold this build. Cut it rather than
                 // let the whole machine thrash. A milder stall keeps going: a cut throws the build away.
                 let reserve_eaten = forge_decide::pressure(forge_os::memory_left(r), s.floor_ram_mb, None);
-                if gave_way.is_none() && others.is_empty() && forge_decide::cut_alone(reserve_eaten, high_since.map(|t| t.elapsed().as_secs())) {
+                if gave_way.is_none() && others.is_empty() && forge_decide::cut_alone(reserve_eaten, psi.is_some(), high_since.map(|t| t.elapsed().as_secs())) {
                     end(&format!("CUT: {why} with a single job and nothing else building: this machine cannot hold this build"));
                     return CUT;
                 }

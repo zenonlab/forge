@@ -46,6 +46,12 @@ sleeps on it.
       a cut now needs the reserve eaten or 60 % held 30 s (systemd-oomd's defaults, test red then green).
 - [x] A never-measured build started with every core and froze the 2 GB VM before the first watch turn:
       it now starts on what the memory left allows at 1 GB a job (`UNMEASURED_JOB_MB`, test red then green).
+- [x] Nekora through forge on native Linux (06/12, bench VM, its own forge.conf, nothing overridden):
+      `forge build -p nekora-contrat -p nekora-consignes` exit 0 in 25 s, need measured 472 MB. Declared, not
+      built there: the whole service (its tests take 5.5 GB, skill /nekora) does not fit a 2 GB machine; its
+      Linux build is proven by its CI on the dev server (`npm run ci`), not through forge.
+- [ ] The whole Nekora through forge on a Linux machine that holds it: forge, its machine file and the cargo
+      wrapper installed on the dev server (one command), then `outils/serveur-dev.sh` through forge.
 - [ ] Watch faster than once a second on Linux: a PSI trigger (kernel Documentation/accounting/psi.rst,
       poll() on /proc/pressure/memory wakes on a stall threshold) instead of the 1 s turn.
 - [ ] A build that gave way is admitted again at once, often while the eater still holds the memory: it

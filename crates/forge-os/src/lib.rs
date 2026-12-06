@@ -349,6 +349,13 @@ pub fn start(program: &str, args: &[String], dir: &Path, env: &[(&str, String)])
     let mut c = Command::new(program);
     c.args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v)));
     let refused = |e: std::io::Error| format!("REFUSED: cannot start {program} in {} ({e})", dir.display());
+    // ⚠️ Linux: the build is the kernel's FIRST victim on true memory exhaustion (oom_score_adj 1000, man 5 proc;
+    // raising it needs no privilege), never the human's programs: forge leaves a lone one-job build to the
+    // kernel instead of cutting it on its reserve (forge_decide::cut_alone). Set on forge itself BEFORE the
+    // guard and cargo are born, so every descendant inherits it at fork: no instant where a rustc runs without
+    // it (writing the child's file after spawn would race its first fork). NEVER removed: no mark = refused.
+    #[cfg(target_os = "linux")]
+    std::fs::write("/proc/self/oom_score_adj", "1000").map_err(|e| format!("REFUSED: cannot make the build the kernel's first victim on memory exhaustion (/proc/self/oom_score_adj: {e})"))?;
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

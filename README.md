@@ -76,8 +76,10 @@ the machine (held while cargo runs, freed on kill, shared between users); the CI
 - Memory pressure (memory left under `floor-ram-mb`, or Linux PSI "full avg10" above 1 %): the YOUNGEST
   build gives way (its tree stopped, it starts again once admitted; cargo keeps what it compiled), the
   older ones keep their work. Alone, it halves its jobs; alone with one job it is cut (7) only where the
-  OS's own killer acts (memory left under `floor-ram-mb`, or full avg10 at 60 % held 30 s: systemd-oomd's
-  defaults); a milder stall keeps going (a 2 GB VM was cut at 1.1 % with 1.4 GB left). Measured 06/12/2026:
+  OS's own killer acts: full avg10 at 60 % held 30 s (systemd-oomd's defaults), or, where the kernel reports
+  no stall (Windows, macOS), memory left under `floor-ram-mb`. On Linux the reserve alone never cuts (a 2 GB
+  VM threw away 234 s at 217 MB left, no stall): the build is the kernel's first victim instead
+  (`oom_score_adj` 1000), never the human's programs. A milder stall keeps going. Measured 06/12/2026:
   a 2.5 GB eater started beside a build made it give way within 1.2 s, then it finished (code 0).
 - Floors are checked before cargo starts and every second while it runs. Under a floor forge first gives
   room back by evicting IDLE projects' build directories, least recently built first (the `.forge-last`
