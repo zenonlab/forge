@@ -154,6 +154,19 @@ pub fn need_file(project: &str) -> PathBuf {
     if cfg!(unix) { Path::new("/var/tmp").join(f.file_name().expect("shared_file names a file")) } else { f }
 }
 
+/// The biggest growth of a project's RAM-disk target measured by a successful build (MB), kept beside its need.
+pub fn read_disk_need(project: &str) -> Option<u64> {
+    let f = need_file(&format!("{project}.disk"));
+    std::fs::read_to_string(f).ok()?.trim().parse().ok()
+}
+
+/// Writes it, never lower than what is known (a small build writes little; the next full one would not fit).
+pub fn write_disk_need(project: &str, grown_mb: u64) {
+    // ⚠️ 0 IS a measure (a runner writing elsewhere, e.g. the coquille in WSL): never left « unmeasured ».
+    let keep = read_disk_need(project).unwrap_or(0).max(grown_mb);
+    write_shared(&need_file(&format!("{project}.disk")), &format!("{keep}\n"));
+}
+
 /// A project's need on THIS machine, as its last lone build left it: "<per job MB> <whole build MB>".
 pub fn read_need(project: &str) -> Option<forge_decide::Need> {
     let text = std::fs::read_to_string(need_file(project)).ok()?;
@@ -352,7 +365,7 @@ const GUARD_RELEASE: &[u8] = b"released\n";
 /// ⚠️ LOWEST priority, always: the human's programs (a game, a browser) get the processor first, the builds take
 /// what is left (operator, 06/12/2026). Unix: `nice -n 19` (POSIX utility, inherited by every descendant);
 /// Windows: BELOW_NORMAL_PRIORITY_CLASS (inherited by children). A build is never slower when nobody else runs.
-pub fn start(name: &str, (min_mb, max_mb): (u64, u64), program: &str, args: &[String], dir: &Path, env: &[(&str, String)]) -> Result<(Child, TreeGuard), String> {
+pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, program: &str, args: &[String], dir: &Path, env: &[(&str, String)]) -> Result<(Child, TreeGuard), String> {
     let refused = |e: admit::Error| match e {
         admit::Error::Refused(r) => format!("REFUSED by the memory door: {r}"),
         e => format!("REFUSED: cannot start {program} in {} through the memory door ({e})", dir.display()),
@@ -373,7 +386,7 @@ pub fn start(name: &str, (min_mb, max_mb): (u64, u64), program: &str, args: &[St
         let mut guard = g.spawn().map_err(|e| format!("REFUSED: cannot start the guard of the build ({e})"))?;
         let mut tree = TreeGuard { tree: guard.id(), guard: Some((guard.stdin.take(), guard)), hold: None };
         let group = tree.tree as i32;
-        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait: true, windows_creation_flags: 0 };
+        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait: true, windows_creation_flags: 0, beside_mb };
         let started = admit::run(&req, "nice", |c| {
             c.args(["-n", "19", program]).args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v))).process_group(group);
         });
@@ -395,7 +408,7 @@ pub fn start(name: &str, (min_mb, max_mb): (u64, u64), program: &str, args: &[St
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
         // The door's job is nested in forge's own (Windows 8+): forge's death still ends the tree.
-        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait: true, windows_creation_flags: CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS };
+        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait: true, windows_creation_flags: CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS, beside_mb };
         let job = admit::run(&req, program, |c| {
             c.args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v)));
         })

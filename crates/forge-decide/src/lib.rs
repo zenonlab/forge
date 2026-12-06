@@ -200,6 +200,19 @@ pub fn measured_need(known: Option<Need>, measured: Need) -> Need {
     Need { per_job_mb: measured.per_job_mb.min(whole), whole_mb: whole }
 }
 
+/// What a build first writes to a RAM-disk target, before any measure (a first cargo build of a mid project).
+pub const UNMEASURED_DISK_MB: u64 = 2048;
+
+/// The memory the door holds BESIDE a build's ceiling: what it may write to its RAM-disk target (that memory
+/// belongs to the disk's driver, never to the job). Twice the biggest growth measured, as for the ceiling.
+/// 0 when the target is not a RAM disk.
+pub fn beside_mb(ram_target: bool, measured_disk_mb: Option<u64>) -> u64 {
+    if !ram_target {
+        return 0;
+    }
+    measured_disk_mb.map_or(UNMEASURED_DISK_MB, |d| d.saturating_mul(2).max(CEILING_FLOOR_MB))
+}
+
 /// "full avg10" of `/proc/pressure/memory` (kernel Documentation/accounting/psi.rst: lines `some ...` and
 /// `full avg10=X avg60=Y avg300=Z total=N`). `None` when absent or unreadable.
 pub fn psi_full_avg10(text: &str) -> Option<f64> {
@@ -264,6 +277,14 @@ pub const CACHE_MARK: &str = ".forge-fingerprint";
 #[cfg(test)]
 mod ceiling_tests {
     use super::*;
+
+    #[test]
+    fn a_ram_disk_target_is_held_beside_the_ceiling() {
+        assert_eq!(beside_mb(false, Some(4_000)), 0);
+        assert_eq!(beside_mb(true, None), UNMEASURED_DISK_MB);
+        assert_eq!(beside_mb(true, Some(1_500)), 3_000);
+        assert_eq!(beside_mb(true, Some(10)), CEILING_FLOOR_MB);
+    }
 
     #[test]
     fn a_small_build_never_lowers_the_whole() {

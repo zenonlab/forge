@@ -20,7 +20,7 @@ fn scratch(tag: &str) -> PathBuf {
 
 fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
     let text = format!(
-        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\n",
+        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\n",
         project(lock),
         target.display(),
         dir.join("tmp").display()
@@ -264,6 +264,18 @@ fn a_runner_that_says_it_hit_its_ceiling_grows_its_need_and_starts_again() {
 
 fn print_env_runner() -> &'static str {
     if cfg!(windows) { "runner cmd /c set" } else { "runner printenv" }
+}
+
+/// The RAM-disk growth of a project: 0 is a measure (a runner writing elsewhere), and it never goes down.
+#[test]
+fn a_ram_disk_growth_is_measured_from_zero_and_never_lowered() {
+    let p = format!("door-disk-{}", std::process::id());
+    forge_os::write_disk_need(&p, 0);
+    assert_eq!(forge_os::read_disk_need(&p), Some(0), "a zero growth left unmeasured");
+    forge_os::write_disk_need(&p, 50);
+    forge_os::write_disk_need(&p, 10);
+    assert_eq!(forge_os::read_disk_need(&p), Some(50), "a small build lowered the growth");
+    let _ = std::fs::remove_file(forge_os::need_file(&format!("{p}.disk")));
 }
 
 /// A measured need survives a reboot (Arch's /tmp is a tmpfs: every need was lost when the bench VM restarted).

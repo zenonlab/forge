@@ -60,6 +60,8 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       in WSL (publication runs from Windows, so nothing uses the gap today).
 
 ## 0. Arbiter, still open (06/12)
+- [ ] The door tests leave their slot notes and need files in the temp folder (`forge-Local_forge-door-<pid>-*`,
+      `forge-need-forge-door-<pid>-*`: 9 + 3 seen on 07/12): each test removes what it wrote, proven by a count.
 - [x] The coquille on native Linux (06/12, 6 GB copy of the bench VM, desktop running, from empty): the SAME
       forge.conf, its runner compiler.sh, nothing overridden: code 0 in 191 s, zone 3 272 MiB in tmpfs, two
       give-ways under pressure (4 -> 2 -> 1 job, PSI 1.6 %), no cut.

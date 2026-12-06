@@ -384,7 +384,10 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         }
         // ⚠️ The build's tree dies with forge, however forge dies (forge_os::TreeGuard): `guard` is released on
         // every path where forge itself ends the build, NEVER dropped silently.
-        let (mut child, mut guard) = match forge_os::start(&format!("forge {}", s.name), adm.ceiling, program, &args, &work, &env) {
+        // What the build will write to a RAM-disk target is memory too (the disk driver's): held beside.
+        let beside = forge_decide::beside_mb(s.ram_target, forge_os::read_disk_need(&s.name));
+        let disk_before = forge_os::reading(&target).disk_mb;
+        let (mut child, mut guard) = match forge_os::start(&format!("forge {}", s.name), adm.ceiling, beside, program, &args, &work, &env) {
             Ok(c) => c,
             Err(e) => {
                 say(&e);
@@ -531,6 +534,13 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 // A crowded build counts the others' memory as its own: kept only when nothing is known yet.
                 // ⚠️ Only a build that SUCCEEDED measures: a refused or failed one ran a fraction of the work
                 // (measured 06/12/2026: a runner refused at once wrote "4 MB", every core would then be given).
+                // The RAM-disk growth, measured by the free space it took (never lowered: write_disk_need).
+                if code == 0
+                    && s.ram_target
+                    && let (Some(b), Some(a)) = (disk_before, forge_os::reading(&target).disk_mb)
+                {
+                    forge_os::write_disk_need(&s.name, b.saturating_sub(a));
+                }
                 if code == 0
                     && let Some(per_job_mb) = per_job
                     && (!crowded || known.is_none())
