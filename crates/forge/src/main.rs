@@ -47,11 +47,16 @@ fn load(args: &mut Vec<String>) -> Result<(PathBuf, Settings), String> {
     // The machine file: FORGE_MACHINE_CONF, else beside the forge executable. Absent = the project carries
     // every key itself (a machine without one is legal; a project then refuses on the first key it lacks).
     let machine_path = std::env::var_os("FORGE_MACHINE_CONF").map(PathBuf::from).or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(MACHINE_FILE))));
-    let machine = match machine_path {
-        Some(p) if p.is_file() => std::fs::read_to_string(&p).map_err(|e| format!("REFUSED: {} unreadable ({e})", p.display()))?,
-        _ => String::new(),
+    let (machine, absent) = match &machine_path {
+        Some(p) if p.is_file() => (std::fs::read_to_string(p).map_err(|e| format!("REFUSED: {} unreadable ({e})", p.display()))?, None),
+        p => (String::new(), Some(p.as_ref().map_or_else(|| MACHINE_FILE.to_string(), |p| p.display().to_string()))),
     };
-    let s = forge_config::parse(&text, &machine, &|k| std::env::var(k).ok())?;
+    // ⚠️ A refusal on a missing key MUST name the absent machine file: on a new machine that file is the
+    // real cause, and "forge.conf lacks ceiling-mb" alone sends the reader to the wrong file.
+    let s = forge_config::parse(&text, &machine, &|k| std::env::var(k).ok()).map_err(|e| match &absent {
+        Some(p) => format!("{e} [no machine file: write {p} (keys: README, Settings) or set FORGE_MACHINE_CONF]"),
+        None => e,
+    })?;
     Ok((conf, s))
 }
 

@@ -115,6 +115,16 @@ fn over_budget_stops_cargo_and_exits_6_with_the_former_message() {
 }
 
 #[test]
+fn a_missing_key_without_a_machine_file_names_the_machine_file() {
+    let d = scratch("nomachine");
+    std::fs::write(d.join("forge.conf"), "name nomachine\nworkdir .\n").unwrap();
+    let o = forge(&d, &["build"], &[]);
+    assert_eq!(o.status.code(), Some(4), "{}", said(&o));
+    assert!(said(&o).contains("no machine file: write") && said(&o).contains("no-machine-file"), "{}", said(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn an_unknown_key_is_refused_with_4() {
     let d = scratch("conf");
     conf(&d, &d.join("target"), &lock_name("conf"), "jobs 4");
