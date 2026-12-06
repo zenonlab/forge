@@ -126,15 +126,15 @@ pub fn start(program: &str, args: &[String], dir: &Path, env: &[(&str, String)])
 /// WSL carries from Windows to Linux processes and back (Microsoft, "Share environment variables between
 /// Windows and WSL"; a bare name = carried as it is, both ways). Without it a Linux child never sees `var`.
 pub fn hand_down(var: &'static str, value: &str) -> Vec<(&'static str, String)> {
-    let mut v = vec![(var, value.to_string())];
+    let own = (var, value.to_string());
     #[cfg(windows)]
     {
         let cur = std::env::var("WSLENV").unwrap_or_default();
         if !cur.split(':').any(|e| e.split('/').next() == Some(var)) {
-            v.push(("WSLENV", if cur.is_empty() { var.to_string() } else { format!("{cur}:{var}") }));
+            return vec![own, ("WSLENV", if cur.is_empty() { var.to_string() } else { format!("{cur}:{var}") })];
         }
     }
-    v
+    vec![own]
 }
 
 /// Runs one command to its end in `dir` (stdio inherited), its exit code or why it could not start.

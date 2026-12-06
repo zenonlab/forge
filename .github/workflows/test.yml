@@ -25,7 +25,10 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5 — pinned 2026-12-04
       - run: rustup toolchain install stable --profile minimal && rustup default stable
+      # Warnings are refusals on every system: a warning seen only on Linux reached a public install once (06/12).
       - run: cargo test --workspace --locked -q
+        env:
+          RUSTFLAGS: -D warnings
   # The cargo wrapper on NATIVE Linux (no WSL, no Windows mutex): the distribution's cargo wrapped by
   # tools/cargo-lock.sh, forge's flock as the machine lock, proven held while a cargo runs, freed on kill -9,
   # and shared between root and the runner's user (tools/cargo-lock-test.sh).

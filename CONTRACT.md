@@ -5,7 +5,7 @@ changing its clause in the same commit.
 
 - F1. Settings are read whole before anything runs: machine file, then the project's `forge.conf` winning
   on a repeated key, then `FORGE_<KEY>`; `{name}` substituted. Missing, unknown, repeated or malformed =
-  refused (4). Tests: `forge-config` (6 tests), `door::an_unknown_key_is_refused_with_4`.
+  refused (4). Tests: `forge-config` (7 tests), `door::an_unknown_key_is_refused_with_4`.
 - F2. One build at a time on the machine: the lock is taken without waiting; held = "REFUSED: another
   RAM-disk build holds <lock>", 4, before cargo starts. A Windows mutex abandoned by a dead holder is
   taken. Test: `door::a_held_lock_refuses_with_4_before_cargo_starts`.
@@ -44,3 +44,7 @@ changing its clause in the same commit.
   `door::hold_lock_holds_until_stdin_closes_and_believes_a_claim_only_while_held`,
   `forge-config::the_machine_lock_is_read_alone_and_the_environment_wins`; the cargo wrapper on native
   Linux: CI job `cargo-lock` (tools/cargo-lock-test.sh, also run under WSL).
+- F14. The machine file's `linux` says how THIS machine runs a Linux command (`none` = directly, on a Linux
+  machine; a prefix such as `wsl -d <distro> -u root --` under Windows); missing = refused (4). `{linux}` in
+  any value becomes that prefix, so one project file builds on every machine. Test:
+  `forge-config::linux_names_how_this_machine_runs_a_linux_command`.

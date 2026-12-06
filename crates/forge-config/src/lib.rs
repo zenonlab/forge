@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 /// Every key forge reads, in the order a project file is written.
-pub const KEYS: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "ceiling-mb", "cache", "evict-root", "runner", "make-room"];
+pub const KEYS: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "ceiling-mb", "cache", "evict-root", "runner", "make-room", "linux"];
 
 /// A project's settings, read whole before anything runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +46,11 @@ pub struct Settings {
     /// evict (`;` between commands, words split on spaces). Empty = none. forge measures again after each.
     pub make_room: Vec<Vec<String>>,
 }
+
+/// `{linux}` in a value: how THIS machine runs a Linux command (machine key `linux`, `none` = directly).
+/// A Windows machine writes `linux wsl -d <distribution> -u root --`; a Linux machine `linux none`. A project
+/// writes `runner {linux} sh build.sh` once, and the same forge.conf works on both (never WSL in a project).
+pub const LINUX: &str = "{linux}";
 
 /// Words of one command; an empty command is refused by name.
 fn words(key: &str, v: &str) -> Result<Vec<String>, String> {
@@ -105,7 +110,9 @@ pub fn parse(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<String>)
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err(format!("REFUSED: forge.conf: name \"{name}\" must be letters, digits, - or _ (it names a folder)"));
     }
-    let get = |k: &str| m.get(k).map(|v| v.replace("{name}", &name)).ok_or_else(|| format!("REFUSED: forge.conf: \"{k}\" missing (every key is required; `none` turns an option off)"));
+    let linux = m.get("linux").cloned().ok_or("REFUSED: forge.conf: \"linux\" missing (how this machine runs a Linux command, `none` = directly; every key is required)")?;
+    let linux = if linux == "none" { String::new() } else { linux };
+    let get = |k: &str| m.get(k).map(|v| v.replace("{name}", &name).replace(LINUX, &linux)).ok_or_else(|| format!("REFUSED: forge.conf: \"{k}\" missing (every key is required; `none` turns an option off)"));
     let num = |k: &str| -> Result<u64, String> { get(k)?.parse::<u64>().map_err(|_| format!("REFUSED: forge.conf: \"{k}\" must be a whole number")) };
     let opt = |k: &str| -> Result<Option<String>, String> { get(k).map(|v| if v == "none" { None } else { Some(v) }) };
     let ceiling_mb = match opt("ceiling-mb")? {
@@ -137,7 +144,7 @@ pub fn parse(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<String>)
 mod tests {
     use super::*;
 
-    const FULL: &str = "name p\nworkdir .\ntarget R:\\cargo-target\\p # build\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nrunner none\nmake-room none\n";
+    const FULL: &str = "name p\nworkdir .\ntarget R:\\cargo-target\\p # build\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nrunner none\nmake-room none\nlinux none\n";
 
     #[test]
     fn runner_and_make_room_split_into_commands_and_words() {
@@ -178,6 +185,20 @@ mod tests {
     }
 
     #[test]
+    fn linux_names_how_this_machine_runs_a_linux_command() {
+        let project = "name p\nworkdir .\nrunner {linux} sh build.sh\nmake-room {linux} sh a.sh ; {linux} sh b.sh\n";
+        let machine = |l: &str| FULL.lines().filter(|x| !x.starts_with("name ") && !x.starts_with("workdir ") && !x.starts_with("runner ") && !x.starts_with("make-room ") && !x.starts_with("linux ")).collect::<Vec<_>>().join("\n") + "\nlinux " + l + "\n";
+        let w = parse(project, &machine("wsl -d arch -u root --"), &no_env).unwrap();
+        assert_eq!(w.runner.unwrap(), ["wsl", "-d", "arch", "-u", "root", "--", "sh", "build.sh"]);
+        assert_eq!(w.make_room[1], ["wsl", "-d", "arch", "-u", "root", "--", "sh", "b.sh"]);
+        let n = parse(project, &machine("none"), &no_env).unwrap();
+        assert_eq!(n.runner.unwrap(), ["sh", "build.sh"]);
+        assert_eq!(n.make_room, [vec!["sh", "a.sh"], vec!["sh", "b.sh"]]);
+        let missing = FULL.replace("linux none\n", "");
+        assert!(parse(&missing, "", &no_env).unwrap_err().contains("\"linux\" missing"));
+    }
+
+    #[test]
     fn the_machine_lock_is_read_alone_and_the_environment_wins() {
         let env = |k: &str| (k == "FORGE_LOCK").then(|| "Local\\y".to_string());
         assert_eq!(machine_lock("lock Local\\x\nbudget-s 40\n", &no_env).unwrap(), "Local\\x");
@@ -188,7 +209,7 @@ mod tests {
 
     #[test]
     fn the_machine_file_places_every_project_and_the_project_wins() {
-        let machine = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nbudget-s 40\nrunner none\nmake-room none\n";
+        let machine = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nbudget-s 40\nrunner none\nmake-room none\nlinux none\n";
         let s = parse("name abc\nworkdir rs\nbudget-s 90\n", machine, &no_env).unwrap();
         assert_eq!((s.target.as_str(), s.workdir.as_str(), s.budget_s), ("R:\\cargo-target\\abc", "rs", 90));
         assert!(parse("name a/b\nworkdir .\n", machine, &no_env).unwrap_err().contains("names a folder"));
