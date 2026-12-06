@@ -1,0 +1,125 @@
+//! The door's behaviours on the REAL binary: each case is a project folder with a whole `forge.conf`,
+//! the machine file pointed at nothing (tests never read this machine's settings).
+//! WARNING: no case here lets cargo build anything: every refusal happens before cargo starts, and the
+//! budget case stops cargo at once. A case that built would cost seconds and write a build directory.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+/// A fresh folder under the system temp directory (the RAM disk when tests run through forge).
+fn scratch(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("forge-door-{}-{tag}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
+    let text = format!(
+        "name door\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\n",
+        target.display(),
+        dir.join("tmp").display()
+    );
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    for e in extra.lines() {
+        let key = e.split_whitespace().next().unwrap();
+        lines.retain(|l| l.split_whitespace().next() != Some(key));
+        lines.push(e.to_string());
+    }
+    std::fs::write(dir.join("forge.conf"), lines.join("\n") + "\n").unwrap();
+}
+
+fn forge(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_forge"));
+    c.args(args).current_dir(dir).env("FORGE_MACHINE_CONF", dir.join("no-machine-file"));
+    for k in ["FORGE_TARGET", "FORGE_BUDGET_S", "FORGE_FLOOR_DISK_MB", "FORGE_EVICT_ROOT", "FORGE_LOCK"] {
+        c.env_remove(k);
+    }
+    c.envs(env.iter().copied()).output().unwrap()
+}
+
+fn said(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn lock_name(tag: &str) -> String {
+    format!("{}forge-door-{}-{tag}", if cfg!(windows) { "Local\\" } else { "" }, std::process::id())
+}
+
+#[test]
+fn a_held_lock_refuses_with_4_before_cargo_starts() {
+    let d = scratch("lock");
+    let lock = lock_name("lock");
+    conf(&d, &d.join("target"), &lock, "");
+    let held = forge_os::try_lock(&lock).unwrap().expect("the test takes the lock first");
+    let o = forge(&d, &["build"], &[]);
+    drop(held);
+    assert_eq!(o.status.code(), Some(4), "{}", said(&o));
+    assert!(said(&o).contains(&format!("REFUSED: another RAM-disk build holds {lock}")), "{}", said(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_missing_drive_is_refused_by_name() {
+    let d = scratch("drive");
+    // The first letter from the end of the alphabet that no drive uses on this machine.
+    let free = ('D'..='Z').rev().find(|l| !Path::new(&format!("{l}:\\")).exists()).expect("a free drive letter");
+    let target = PathBuf::from(format!("{free}:\\cargo-target\\door"));
+    conf(&d, &target, &lock_name("drive"), "");
+    let o = forge(&d, &["build"], &[]);
+    assert_eq!(o.status.code(), Some(4), "{}", said(&o));
+    assert!(said(&o).contains(&format!("REFUSED: drive {free}:\\ of {} does not exist", target.display())), "{}", said(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn eviction_takes_idle_projects_oldest_first_then_refuses_with_4() {
+    let d = scratch("evict");
+    let root = d.join("builds");
+    for (name, bytes) in [("old", 3 << 20), ("recent", 1 << 20)] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        std::fs::write(root.join(name).join("blob"), vec![0u8; bytes]).unwrap();
+    }
+    std::fs::create_dir_all(root.join("tmp")).unwrap();
+    // `old` was last built two days ago, `recent` now (the stamp's mtime is "last built").
+    let stamp = |n: &str, ago: u64| {
+        let f = std::fs::File::create(root.join(n).join(forge_decide::STAMP)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(ago)).unwrap();
+    };
+    stamp("old", 2 * 86_400);
+    stamp("recent", 0);
+    conf(&d, &root.join("door"), &lock_name("evict"), &format!("evict-root {}\nfloor-disk-mb 999999999", root.display()));
+    let o = forge(&d, &["build"], &[]);
+    let s = said(&o);
+    assert_eq!(o.status.code(), Some(4), "{s}");
+    let (a, b) = (s.find("evicted idle old (3 MB)").expect(&s), s.find("evicted idle recent (1 MB)").expect(&s));
+    assert!(a < b, "oldest first: {s}");
+    assert!(s.contains("nothing idle left to evict"), "{s}");
+    assert!(!root.join("old").exists() && !root.join("recent").exists());
+    assert!(root.join("tmp").is_dir() && root.join("door").is_dir(), "tmp and the project itself are never evicted");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn over_budget_stops_cargo_and_exits_6_with_the_former_message() {
+    let d = scratch("budget");
+    conf(&d, &d.join("target"), &lock_name("budget"), "budget-s 0");
+    let o = forge(&d, &["--version"], &[]);
+    assert_eq!(o.status.code(), Some(6), "{}", said(&o));
+    assert!(said(&o).contains("OVER BUDGET: cargo --version ran past 0 s; its own process tree was stopped"), "{}", said(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn an_unknown_key_is_refused_with_4() {
+    let d = scratch("conf");
+    conf(&d, &d.join("target"), &lock_name("conf"), "jobs 4");
+    let o = forge(&d, &["build"], &[]);
+    assert_eq!(o.status.code(), Some(4), "{}", said(&o));
+    assert!(said(&o).contains("unknown key \"jobs\""), "{}", said(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}

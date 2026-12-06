@@ -1,0 +1,11 @@
+[package]
+name = "forge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+forge-config.workspace = true
+forge-decide.workspace = true
+forge-os.workspace = true

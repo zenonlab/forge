@@ -1,0 +1,112 @@
+# forge: work list (order = execution order; a line leaves in the commit that finishes it)
+
+Finish line of forge: every Rust project of the fleet compiles through `forge`, no other compile script
+exists, a guard refuses a build outside it, and the RAM disk never cuts a build while an idle project
+sleeps on it.
+
+## Done (06/12, forge v0.1)
+- [x] Inventory of every capability of the scripts replaced (below).
+- [x] Workspace: forge-config, forge-decide (pure), forge-os (only OS knowledge, Windows FFI), binary.
+- [x] Two-layer settings (machine file + project forge.conf + FORGE_<KEY>), every key required.
+- [x] Lock, drive refusal, budget with the tree stopped, floors + eviction + cut, ceiling, library cache,
+      stamp, capped journal; exit codes 4/5/6/7; CONTRACT.md F1-F10.
+- [x] assay, banc, ctxroute-policies, ctxroute-rs build through forge; their compile-in-ram.ps1 deleted;
+      each proven by a real build (journal `forge.journal` in the evict root); forge builds itself.
+- [x] Fleet docs: forge.md (injected on cargo build/test/check), assay.md, compilation-zero-ssd.md, skills.
+- [x] `stack` (06/12): install/check of what every Rust project carries (forge, the shared gates before
+      every commit, English where declared, hooks). Installed and green on the 7 Rust projects: arch-config,
+      assay, banc, ctxroute-policies, ctxroute-rs, forge, nekora; a removed hook line is red (seen).
+- [x] Linux: every test of the workspace green in WSL Arch (17 passed, 06/12); stack and forge in
+      /usr/local/bin there.
+
+## 1. Prove what is not proven yet (each a test that goes red)
+- [ ] F8 ceiling: a build over `ceiling-mb` exits 5 (door test with a tiny ceiling and a real tiny crate).
+- [ ] F9 cache: restore into an empty target, rewrite only on a fingerprint change (door test).
+- [ ] Cut during a build (7) and "a give-back turn never cuts": needs a floor crossed mid-build (fake
+      reading through FORGE_* or a pure watch-step function in forge-decide, then tested).
+- [ ] macOS: run the tests there (CI probe); Linux proven in WSL Arch (above).
+
+## 2. Move the remaining projects (one commit each, its own proof: a real build + its guards)
+- [ ] arch-config coquille (compiler.ps1 / compiler.sh / chantier.sh / couverture-zone.sh): read WSL's
+      /usr/bin/cargo wrapper first; its plug-ins below become forge.conf options; guards 12, 23, 64, 78,
+      84, 88, 99 rewritten to judge forge.
+- [ ] nekora (compiler-en-ram.ps1, chantiers.json): per-program ceilings and budgets, voice libraries,
+      robocopy /MIR cache = forge's cache; guard les_plafonds_de_chantier_ne_montent_pas kept.
+- [ ] Unify the exit codes of the coquille (6 refused at floors, 7 cut, 8 mold, 9 zone, 10 coverage) with
+      forge's table, its callers updated in the same commit.
+
+## 3. Guards (fail-closed, seen red on a sabotage)
+- [ ] A cargo build outside forge refused (Rust hook beside pretool-watch-guard in ctxroute-policies,
+      replacing the Node garde-compilation-c for cargo; msbuild/npm stay declared out of scope).
+- [ ] Anti-copy: no compile-in-ram script left in any project.
+
+## 4. Measured finish
+- [ ] The 05/12 case replayed: R: at 9.8 GB with idle projects, a coquille build needing memory: idle
+      ones evicted, the build NOT cut. Before/after numbers written here.
+- [ ] SSD writes of a day of work measured before/after (gardien-ssd counters).
+- [ ] `debug` at the evict root (a plain `cargo` run whose CARGO_TARGET_DIR is the evict root itself) is
+      seen by forge as an idle project named `debug`: evictable, harmless; the user variable stays.
+
+## 5. stack follow-ups
+- [x] forge public (operator's decision, 06/12): every gate, English commits, MIT; the hooks' install hint is
+      `cargo install --git <URL> stack`; an older hook line is replaced in place, never doubled (test).
+- [ ] One publishing door: assay's tools/publish.sh (tree only, publishing identity, gates on tree and
+      message) becomes `stack publish`, used by forge, assay and ctxroute-rs; no per-repository copy.
+- [ ] Duplicate English commit checks: assay's and ctxroute-policies' own commit-msg lines run beside the
+      stack's; keep one door (stack) once its detector is proven as strict on their corpora.
+- [ ] A fleet guard: every Rust repository under Desktop has a stack.conf and `stack check` green.
+
+## Known, not proven (outside this finish line)
+- C++ builds (neurocore compiler.ps1, MSVC code page, sd.cpp, llama.cpp): same door later, not forge v1.
+
+## Inventory of the scripts replaced (06/12, read from the sources; each line = a capability forge MUST keep)
+### Common (written N times today, ONE clause each in forge)
+- Machine lock `Local\nekora-compiler-en-ram`, no wait, abandoned mutex accepted; coquille gets it from
+  WSL's `/usr/bin/cargo` wrapper (not read yet: read it before moving the coquille).
+- TEMP/TMP (TMPDIR) on the RAM disk; build dir must be on R: else refused; R: folders recreated after a wipe.
+- Floors before start AND watched while building: R: free, free RAM, commit left (coquille 2048/3072/3072 MB;
+  nekora RAM = watched-RAM threshold `IA_LOCALE_SEUIL_DISQUE_RAM_MIO` > ia-locale.json > 4096, + margin 1024,
+  R: 3072). Floors may only be raised by a caller, never lowered.
+- Watchdog (1.5 to 2 s): give memory back first, never cut on the give-back turn, then cut ONLY its own
+  build tree (today 4 different kill scopes: own tree / own PID or target / pkill all of WSL / machine-wide).
+- Time budget per program (wrappers 40 s; nekora min(40, `zero_max_s`), from-scratch build still delivered).
+- Library cache on D:, restored only when the zone is empty (timed), rewritten only when its fingerprint
+  changes (third-party lock blocks, dependency/profile lines, `rustc -vV`, RUSTFLAGS, comments ignored),
+  temp file then rename; `incremental` never in the cache.
+- Ceiling per program that only goes down (coquille `plafond_mio` 6144; nekora `plafonds_mio` per program,
+  over ceiling = refused AND the build dir deleted, nothing delivered).
+- Eviction: stale versions of our own crates after EVERY build (one find/awk pass, 0.12 s); crate-graph
+  hash change = our products removed before cargo, third parties kept; other programs' dirs evicted oldest
+  first, freed space counted (never re-read from the disk); `incremental` dropped when space is short.
+- Process handle read (PowerShell 5.1 empty exit code); summary line per build in a journal.
+### Exit codes today (CLASH: forge fixes ONE table)
+- wrappers/nekora: 4 refused, 6 over time, 5 over ceiling/refused, 1 cargo failure or cut.
+- coquille: 6 refused at the floors, 7 cut (only a `CUT:` line), 5 ceiling, 8 mold missing, 9 zone mount,
+  10 coverage zone, 2 unknown chantier command; otherwise cargo's own.
+### Per-project plug-ins (options of forge.conf, never forge code)
+- coquille: WSL relay; ext4 image on R: in loop, direct I/O, `noatime`, `lazy_itable_init=0`, SPARSE flag
+  (fsutil) before sizing, rebuilt when allocation exceeds use by 2048 MB, orphan loop devices detached, ghost
+  zone remounted, smaller ceiling = smaller zone, zone under /run (one mount across namespaces), tmpfs on the
+  Linux OS; mold (code 8 missing); coverage `RUSTC_WRAPPER` (coquille crates only, `_ui` crates without
+  counters) + coverage zone cleaned when the wrapper fingerprint changes; `LLVM_PROFILE_FILE` in the zone;
+  WSL `drop_caches` + `compact_memory` before start and in the watchdog; bench VM stopped when idle, queue
+  asked to yield the VM, VM given back once; `-Paquet` (paquet.sh); dead RAM-disk mount remounted; read-only
+  commands for guard 12 (`taille`, `graphe-empreinte`, `inc-a-jeter`, `a-jeter`, `membres`, `entree-empreinte`).
+- nekora: program list and `chantiers.json` (size, weight, idle memory, library count, zero-time ceilings);
+  `-net` profiles (`sans_rattrapage`); `+publie` dirs; `CARGO_INCREMENTAL=0` for `SansRestes`/`Publie`;
+  `-Carte` (/MAP), `-Temps` (--timings); voice libraries placed beside nekora.exe; idle-memory test of the
+  built service; delivery copy of .exe/.dll; registry of build dirs with an alert when one vanished;
+  `-Vider`, `-PeserApresCoupe`; library cache by robocopy /MIR with dates kept.
+- mur-agent (isolated agent): CARGO_HOME on R:, offline, `CARGO_BUILD_JOBS` following free RAM (2..CPU),
+  debug 0, incremental off, cargo registry copied to R:; `arreter-compilations.ps1` = machine-wide kill
+  (stays an EMERGENCY tool outside forge, declared).
+### Guards that judge these behaviours today (to rewrite against forge)
+- arch-config 12 (chantier), 23 (coverage), 64 (single door, give-back, no cut on the give turn, code 7 only
+  from CUT:), 78 (`$programme_vm` features), 84 (zone under /run), 88 (orphan loops), 99 (cache emptying).
+- nekora: `les_plafonds_de_chantier_ne_montent_pas`.
+- hooks: `garde-compilation-c(-core).js` (Node): output dir judged from cmake/ninja/--target-dir/
+  CARGO_TARGET_DIR, bare cargo resolved by `cargo metadata`, junctions resolved, allowed list from
+  the SSD guard's list of RAM disks, a WSL drive mount judged as its Windows drive, a Linux RAM folder passes. To port to Rust.
+### SSD writes today (to keep at this level or lower)
+- the coquille's library archive (tar.zst) and Nekora's library folder per program (<= its ceiling, 40-600 MiB,
+  1900 release): only on a fingerprint change. Nothing else written to C:, D:, E: by these scripts.

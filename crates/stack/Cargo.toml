@@ -1,0 +1,9 @@
+[package]
+name = "stack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+stack-plan.workspace = true

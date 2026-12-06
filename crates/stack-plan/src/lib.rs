@@ -1,0 +1,247 @@
+//! The stack's PURE decisions: what a Rust project of the fleet must carry, read from its `stack.conf`,
+//! and how a git hook gets the stack's line without losing what it already does.
+//! No I/O here: every input is a value, so every rule is tested without a repository.
+//! WARNING: a PUBLIC project carries EVERY shared gate and English commit messages, no exception key can
+//! lower that (a public history cannot be taken back). A private project declares the gates it carries;
+//! the gates it does not carry are printed by `stack check` with their reason, never silent.
+#![forbid(unsafe_code)]
+
+/// The shared gates of `assay gates`, in its order. WARNING: the same list as `assay_gates::scan::GATES`
+/// (another repository): the hook passes these names to `--only`, and assay refuses an unknown one BY NAME.
+pub const GATES: [&str; 6] = ["english", "machine-path", "email", "fleet-ip", "identity", "private-word"];
+
+/// Every key of `stack.conf`, closed list, every key required.
+pub const KEYS: [&str; 4] = ["visibility", "gates", "commit-language", "build"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Build {
+    /// The project compiles through forge (`forge.conf` required).
+    Forge,
+    /// Declared exception: the project compiles through its own script, with the reason and the way out.
+    Own(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StackConf {
+    pub public: bool,
+    /// The gates the pre-commit hook runs (`assay gates --only ...`).
+    pub gates: Vec<String>,
+    /// Commit messages must be English.
+    pub english_commits: bool,
+    pub build: Build,
+    /// Why a private project leaves gates out: the text after `#` on the `gates` line (required then).
+    pub gates_left_out_reason: Option<String>,
+}
+
+/// Parses `stack.conf`: `<key> <value>` per line, `#` comment; on the `gates` line the comment IS the
+/// reason a private project leaves gates out (required then).
+pub fn parse(text: &str) -> Result<StackConf, String> {
+    let mut seen: Vec<(&str, String, Option<String>)> = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        let (body, comment) = match raw.split_once('#') {
+            Some((b, c)) => (b.trim(), Some(c.trim().to_string()).filter(|c| !c.is_empty())),
+            None => (raw.trim(), None),
+        };
+        if body.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = body.split_once(char::is_whitespace) else {
+            return Err(format!("REFUSED: stack.conf line {}: \"{body}\" has no value", i + 1));
+        };
+        let Some(key) = KEYS.iter().find(|x| **x == k) else {
+            return Err(format!("REFUSED: stack.conf line {}: unknown key \"{k}\" (known: {})", i + 1, KEYS.join(", ")));
+        };
+        if seen.iter().any(|(s, _, _)| s == key) {
+            return Err(format!("REFUSED: stack.conf line {}: \"{k}\" declared twice", i + 1));
+        }
+        seen.push((key, v.trim().to_string(), comment));
+    }
+    let get = |k: &str| seen.iter().find(|(s, _, _)| *s == k).map(|(_, v, c)| (v.clone(), c.clone())).ok_or_else(|| format!("REFUSED: stack.conf: \"{k}\" missing (every key is required)"));
+    let public = match get("visibility")?.0.as_str() {
+        "public" => true,
+        "private" => false,
+        v => return Err(format!("REFUSED: stack.conf: visibility \"{v}\" is public or private")),
+    };
+    let (gates_text, gates_comment) = get("gates")?;
+    let gates: Vec<String> = if gates_text == "none" { Vec::new() } else { gates_text.split(',').map(|g| g.trim().to_string()).collect() };
+    for g in &gates {
+        if !GATES.contains(&g.as_str()) {
+            return Err(format!("REFUSED: stack.conf: unknown gate \"{g}\" (one of: {})", GATES.join(", ")));
+        }
+    }
+    let english_commits = match get("commit-language")?.0.as_str() {
+        "english" => true,
+        "any" => false,
+        v => return Err(format!("REFUSED: stack.conf: commit-language \"{v}\" is english or any")),
+    };
+    let build = match get("build")? {
+        (v, _) if v == "forge" => Build::Forge,
+        (v, reason) if v == "own" => Build::Own(reason.ok_or("REFUSED: stack.conf: `build own` needs its reason after # (which script, and when it moves to forge)")?),
+        (v, _) => return Err(format!("REFUSED: stack.conf: build \"{v}\" is forge or own")),
+    };
+    let left_out: Vec<&str> = GATES.iter().copied().filter(|g| !gates.iter().any(|x| x == g)).collect();
+    if public && (!left_out.is_empty() || !english_commits) {
+        return Err(format!("REFUSED: stack.conf: a public project carries every gate and English commits (missing: {})", if left_out.is_empty() { "commit-language english".to_string() } else { left_out.join(", ") }));
+    }
+    if !left_out.is_empty() && gates_comment.is_none() {
+        return Err(format!("REFUSED: stack.conf: gates {} left out without a reason after # on the gates line", left_out.join(", ")));
+    }
+    Ok(StackConf { public, gates, english_commits, build, gates_left_out_reason: if left_out.is_empty() { None } else { gates_comment } })
+}
+
+/// The gates a project does not carry (printed by `stack check`).
+pub fn left_out(c: &StackConf) -> Vec<&'static str> {
+    GATES.iter().copied().filter(|g| !c.gates.iter().any(|x| x == g)).collect()
+}
+
+/// Where forge and stack are published: a contributor without `stack` installs it from there.
+pub const URL: &str = "https://github.com/zenonlab/forge";
+
+/// The line the stack puts in a hook (one per hook). Fails closed: no `stack` on PATH = refused, said.
+pub fn hook_line(hook: &str) -> String {
+    let arg = if hook == "commit-msg" { " \"$1\"" } else { "" };
+    format!("stack hook {hook}{arg} || {{ echo \"{hook} REFUSED by the stack (read above; no stack on PATH? cargo install --git {URL} stack)\" >&2; exit 1; }}", URL = URL)
+}
+
+fn is_stack_line(l: &str, hook: &str) -> bool {
+    l.trim_start().starts_with(&format!("stack hook {hook}"))
+}
+
+/// The hook file with the stack's line: `None` = already there (nothing to write). A hook that exists keeps
+/// every line it has; the stack's line goes at the end, before a final `exit 0` if the hook ends with one.
+pub fn hook_with_line(existing: Option<&str>, hook: &str) -> Option<String> {
+    let line = hook_line(hook);
+    match existing {
+        None => Some(format!("#!/bin/sh\n# The project stack ({}, `stack check`): personal-data gates and English where declared.\n{line}\n", URL)),
+        Some(t) if t.lines().any(|l| l.trim() == line) => None,
+        // ⚠️ An OLDER stack line (same `stack hook <hook>` start, other text) is REPLACED in place, never
+        // doubled: two lines would run the gates twice and the stale one would keep a dead install hint.
+        Some(t) if t.lines().any(|l| is_stack_line(l, hook)) => {
+            let lines: Vec<String> = t.lines().map(|l| if is_stack_line(l, hook) { line.clone() } else { l.to_string() }).collect();
+            Some(lines.join("\n") + "\n")
+        }
+        Some(t) => {
+            let mut lines: Vec<&str> = t.lines().collect();
+            let at = match lines.iter().rposition(|l| !l.trim().is_empty()) {
+                Some(i) if lines[i].trim() == "exit 0" => i,
+                _ => lines.len(),
+            };
+            lines.insert(at, &line);
+            Some(lines.join("\n") + "\n")
+        }
+    }
+}
+
+/// `.gitattributes` with the line keeping hooks in LF (a CRLF hook breaks `sh` on a Windows clone).
+pub const ATTRIBUTES_LINE: &str = ".githooks/* text eol=lf";
+
+pub fn attributes_with(existing: Option<&str>) -> Option<String> {
+    match existing {
+        Some(t) if t.lines().any(|l| l.trim() == ATTRIBUTES_LINE) => None,
+        Some(t) if !t.is_empty() && !t.ends_with('\n') => Some(format!("{t}\n{ATTRIBUTES_LINE}\n")),
+        Some(t) => Some(format!("{t}{ATTRIBUTES_LINE}\n")),
+        None => Some(format!("{ATTRIBUTES_LINE}\n")),
+    }
+}
+
+/// Lines (1-based) of a commit message that are not English: a Latin letter with a diacritic, matched by
+/// BYTES (UTF-8 lead bytes 0xC3-0xC5), comment lines (`#`) ignored. Same rule as assay's commit-msg hook.
+pub fn foreign_lines(message: &[u8]) -> Vec<usize> {
+    message
+        .split(|b| *b == b'\n')
+        .enumerate()
+        .filter(|(_, l)| l.first() != Some(&b'#') && l.iter().any(|b| (0xC3..=0xC5).contains(b)))
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+/// The project name forge and the stack give a folder: letters, digits, `-`, `_` kept, others `-`.
+pub fn project_name(folder: &str) -> String {
+    folder.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' }).collect()
+}
+
+/// `stack.conf` written by `stack install`. A private project starts with the gates that are clean TODAY;
+/// the others are left out with their measured count as the reason, for its owner to clean up.
+pub fn initial_conf(public: bool, clean: &[&str], dirty: &[(&str, usize)], build: &Build) -> String {
+    let (gates, reason) = if public {
+        (GATES.join(","), String::new())
+    } else {
+        let g = if clean.is_empty() { "none".to_string() } else { clean.join(",") };
+        let r = if dirty.is_empty() { String::new() } else { format!(" # not clean at install: {}", dirty.iter().map(|(g, n)| format!("{g} {n} finding(s)")).collect::<Vec<_>>().join(", ")) };
+        (g, r)
+    };
+    let build = match build {
+        Build::Forge => "forge".to_string(),
+        Build::Own(r) => format!("own # {r}"),
+    };
+    format!(
+        "# Read by `stack` (https://github.com/zenonlab/forge): what this project carries. `stack check` says what is missing.\nvisibility {}\ngates {gates}{reason}\ncommit-language {}\nbuild {build}\n",
+        if public { "public" } else { "private" },
+        if public { "english" } else { "any" }
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_stack_line_is_replaced_in_place_never_doubled() {
+        let old = "#!/bin/sh\nnode check.js\nstack hook pre-commit || { echo old >&2; exit 1; }\nexit 0\n";
+        let new = hook_with_line(Some(old), "pre-commit").unwrap();
+        assert_eq!(new.matches("stack hook pre-commit").count(), 1, "{new}");
+        assert!(new.contains(&hook_line("pre-commit")) && new.contains("node check.js") && new.ends_with("exit 0\n"), "{new}");
+        assert_eq!(hook_with_line(Some(&new), "pre-commit"), None);
+        assert!(hook_line("pre-commit").contains("cargo install --git https://github.com/zenonlab/forge stack"));
+    }
+
+    const PUBLIC: &str = "visibility public\ngates english,machine-path,email,fleet-ip,identity,private-word\ncommit-language english\nbuild forge\n";
+
+    #[test]
+    fn a_public_project_carries_everything_and_nothing_lowers_it() {
+        assert!(parse(PUBLIC).unwrap().public);
+        let e = parse(&PUBLIC.replace("english,", "")).unwrap_err();
+        assert!(e.contains("carries every gate") && e.contains("english"), "{e}");
+        assert!(parse(&PUBLIC.replace("commit-language english", "commit-language any")).unwrap_err().contains("commit-language english"));
+    }
+
+    #[test]
+    fn a_private_project_says_why_it_leaves_gates_out() {
+        let t = "visibility private\ngates email\ncommit-language any\nbuild forge\n";
+        assert!(parse(t).unwrap_err().contains("without a reason"));
+        let c = parse(&t.replace("gates email", "gates email # French project, paths in docs")).unwrap();
+        assert_eq!(left_out(&c), vec!["english", "machine-path", "fleet-ip", "identity", "private-word"]);
+        assert!(parse(&t.replace("build forge", "build own")).unwrap_err().contains("needs its reason"));
+        assert!(parse(&t.replace("gates email", "gates mail # x")).unwrap_err().contains("unknown gate"));
+        assert!(parse(&format!("{t}jobs 4\n")).unwrap_err().contains("unknown key"));
+    }
+
+    #[test]
+    fn a_hook_keeps_its_lines_and_gets_the_stack_line_once() {
+        let fresh = hook_with_line(None, "pre-commit").unwrap();
+        assert!(fresh.starts_with("#!/bin/sh\n") && fresh.contains("stack hook pre-commit ||"));
+        assert_eq!(hook_with_line(Some(&fresh), "pre-commit"), None, "idempotent");
+        let mine = "#!/bin/sh\nset -eu\nnode check.js\nexit 0\n";
+        let merged = hook_with_line(Some(mine), "commit-msg").unwrap();
+        let lines: Vec<&str> = merged.lines().collect();
+        assert_eq!((lines[2], lines[4]), ("node check.js", "exit 0"), "{merged}");
+        assert!(lines[3].starts_with("stack hook commit-msg \"$1\" ||"));
+    }
+
+    #[test]
+    fn a_commit_message_with_an_accented_letter_is_not_english() {
+        assert_eq!(foreign_lines("Fix the lock\n\nr\u{e9}par\u{e9}\n# comment \u{e9}\n".as_bytes()), vec![3]);
+        assert!(foreign_lines("Arrows \u{2192} and dashes \u{2014} pass".as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn attributes_and_names() {
+        assert_eq!(attributes_with(Some("*.rs text")).unwrap(), "*.rs text\n.githooks/* text eol=lf\n");
+        assert_eq!(attributes_with(Some(".githooks/* text eol=lf\n")), None);
+        assert_eq!(project_name("ctxroute-rs"), "ctxroute-rs");
+        assert_eq!(project_name("Mon Projet"), "mon-projet");
+        let c = initial_conf(false, &["email"], &[("english", 3)], &Build::Forge);
+        assert!(parse(&c).is_ok(), "{c}");
+        assert!(parse(&initial_conf(true, &[], &[], &Build::Own("x".into()))).is_ok());
+    }
+}

@@ -1,0 +1,32 @@
+# forge contract
+
+One clause per behaviour; each names the test that goes red if it disappears. Changing a behaviour means
+changing its clause in the same commit.
+
+- F1. Settings are read whole before anything runs: machine file, then the project's `forge.conf` winning
+  on a repeated key, then `FORGE_<KEY>`; `{name}` substituted. Missing, unknown, repeated or malformed =
+  refused (4). Tests: `forge-config` (4 tests), `door::an_unknown_key_is_refused_with_4`.
+- F2. One build at a time on the machine: the lock is taken without waiting; held = "REFUSED: another
+  RAM-disk build holds <lock>", 4, before cargo starts. A Windows mutex abandoned by a dead holder is
+  taken. Test: `door::a_held_lock_refuses_with_4_before_cargo_starts`.
+- F3. A build drive that does not exist = "REFUSED: drive <root> of <target> does not exist", 4.
+  Test: `door::a_missing_drive_is_refused_by_name` (Windows).
+- F4. cargo runs in `workdir` with CARGO_TARGET_DIR, TEMP, TMP and TMPDIR set; its exit code passes
+  through. Proven by every project's build (journal lines `cargo ... => <code>`).
+- F5. Over `budget-s`: cargo's own process tree is stopped (Windows `taskkill /T`, Unix its process
+  group), "OVER BUDGET: cargo <args> ran past N s; its own process tree was stopped", 6. Never a wide
+  kill. Test: `door::over_budget_stops_cargo_and_exits_6_with_the_former_message`.
+- F6. A crossed floor evicts idle build directories under `evict-root`, least recently built first, never
+  the project's own nor `tmp`, freed bytes counted before deletion; still crossed with nothing left =
+  refused (4) before start, cut (7) during the build; a watch turn that evicted something never cuts.
+  Tests: `forge-decide::eviction_takes_the_oldest_idle_first_and_never_the_project_itself`,
+  `door::eviction_takes_idle_projects_oldest_first_then_refuses_with_4`.
+- F7. A floor this OS cannot read is said once at start, never guessed. Test:
+  `forge-decide::a_floor_is_crossed_only_when_watched_and_known`.
+- F8. A successful build over `ceiling-mb` (without `incremental`) = 5, the ceiling never raised by forge.
+  Known, not proven by a test yet (BACKLOG).
+- F9. Library cache: restored only into an empty build directory, rewritten only when its fingerprint
+  changes, written beside then renamed, never `incremental`. Tests: `forge-decide` fingerprint and
+  cache-exclusion tests; the restore/rewrite path is known, not proven by a test yet (BACKLOG).
+- F10. After each build the `.forge-last` stamp is written (eviction age) and one journal line is
+  appended beside the build directories, the journal halved past 256 KiB.

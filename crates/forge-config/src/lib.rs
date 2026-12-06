@@ -1,0 +1,149 @@
+//! Settings of one build: the machine file (`forge-machine.conf`: where builds live on THIS machine), then the
+//! project's `forge.conf` (at its root: what it builds), the project winning on a repeated key.
+//! Format, no library: `<key> <value>` per line, `#` starts a comment.
+//! WARNING: every key is REQUIRED and the list is CLOSED: a missing, unknown, repeated or malformed key is a
+//! NAMED REFUSAL, never a default (a value invented by forge would silently change what the project's owner
+//! wrote). Optional features say so explicitly with `none`.
+//! Any key can be overridden for one run by the environment: `FORGE_<KEY>` (upper case, `-` becomes `_`),
+//! e.g. `FORGE_TARGET`, so a caller never edits the file for a one-off.
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+
+/// Every key forge reads, in the order a project file is written.
+pub const KEYS: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "ceiling-mb", "cache", "evict-root"];
+
+/// A project's settings, read whole before anything runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// The project's name (journal, eviction: its build directory is never evicted for itself).
+    pub name: String,
+    /// Where cargo runs, relative to the `forge.conf` folder (`.` = there).
+    pub workdir: String,
+    /// The build directory (`CARGO_TARGET_DIR`).
+    pub target: String,
+    /// TEMP, TMP and TMPDIR of the build (rustc and the tests write their scratch files there).
+    pub temp: String,
+    /// The machine-wide lock: one build at a time on the machine. Windows: a kernel mutex name.
+    pub lock: String,
+    /// Wall-clock budget of one cargo run; over it, cargo's own tree is stopped (exit 6).
+    pub budget_s: u64,
+    /// Floors in MB, 0 = not watched: free space of the build drive, free RAM, commit headroom.
+    pub floor_disk_mb: u64,
+    pub floor_ram_mb: u64,
+    pub floor_commit_mb: u64,
+    /// Size ceiling of the build directory (without `incremental`), `None` = not judged.
+    pub ceiling_mb: Option<u64>,
+    /// Library cache folder (on a disk that survives the RAM disk), `None` = no cache.
+    pub cache: Option<String>,
+    /// Folder holding the build directories of every project: idle ones may be evicted. `None` = never.
+    pub evict_root: Option<String>,
+}
+
+fn env_key(k: &str) -> String {
+    format!("FORGE_{}", k.to_ascii_uppercase().replace('-', "_"))
+}
+
+/// One file's keys; `label` names it in refusals.
+fn read(text: &str, label: &str) -> Result<BTreeMap<&'static str, String>, String> {
+    let mut m = BTreeMap::new();
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(char::is_whitespace) else {
+            return Err(format!("REFUSED: {label} line {}: \"{line}\" has no value", i + 1));
+        };
+        let Some(key) = KEYS.iter().find(|x| **x == k) else {
+            return Err(format!("REFUSED: {label} line {}: unknown key \"{k}\" (known: {})", i + 1, KEYS.join(", ")));
+        };
+        if m.insert(*key, v.trim().to_string()).is_some() {
+            return Err(format!("REFUSED: {label} line {}: \"{k}\" declared twice", i + 1));
+        }
+    }
+    Ok(m)
+}
+
+/// Two layers, then the environment: the MACHINE file says where builds live on this machine (RAM disk,
+/// lock, floors), the PROJECT's `forge.conf` says what it builds (name, workdir, budget) and wins over the
+/// machine on any key it repeats; `FORGE_<KEY>` wins over both for one run. `{name}` in a value becomes the
+/// project's name (`target R:\cargo-target\{name}` written once for every project).
+/// WARNING: machine paths NEVER go in a project file: public repositories carry their forge.conf.
+pub fn parse(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Settings, String> {
+    let mut m = read(machine, "machine.conf")?;
+    m.extend(read(project, "forge.conf")?);
+    for k in KEYS {
+        if let Some(v) = env(&env_key(k)).filter(|v| !v.is_empty()) {
+            m.insert(k, v);
+        }
+    }
+    let name = m.get("name").cloned().ok_or("REFUSED: forge.conf: \"name\" missing (every key is required; `none` turns an option off)")?;
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(format!("REFUSED: forge.conf: name \"{name}\" must be letters, digits, - or _ (it names a folder)"));
+    }
+    let get = |k: &str| m.get(k).map(|v| v.replace("{name}", &name)).ok_or_else(|| format!("REFUSED: forge.conf: \"{k}\" missing (every key is required; `none` turns an option off)"));
+    let num = |k: &str| -> Result<u64, String> { get(k)?.parse::<u64>().map_err(|_| format!("REFUSED: forge.conf: \"{k}\" must be a whole number")) };
+    let opt = |k: &str| -> Result<Option<String>, String> { get(k).map(|v| if v == "none" { None } else { Some(v) }) };
+    let ceiling_mb = match opt("ceiling-mb")? {
+        None => None,
+        Some(v) => Some(v.parse::<u64>().map_err(|_| "REFUSED: forge.conf: \"ceiling-mb\" must be a whole number or none".to_string())?),
+    };
+    Ok(Settings {
+        name: get("name")?,
+        workdir: get("workdir")?,
+        target: get("target")?,
+        temp: get("temp")?,
+        lock: get("lock")?,
+        budget_s: num("budget-s")?,
+        floor_disk_mb: num("floor-disk-mb")?,
+        floor_ram_mb: num("floor-ram-mb")?,
+        floor_commit_mb: num("floor-commit-mb")?,
+        ceiling_mb,
+        cache: opt("cache")?,
+        evict_root: opt("evict-root")?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: &str = "name p\nworkdir .\ntarget R:\\cargo-target\\p # build\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\n";
+
+    fn no_env(_: &str) -> Option<String> {
+        None
+    }
+
+    #[test]
+    fn a_full_file_reads_whole() {
+        let s = parse(FULL, "", &no_env).unwrap();
+        assert_eq!((s.target.as_str(), s.budget_s, s.floor_disk_mb, s.cache, s.evict_root.as_deref()), ("R:\\cargo-target\\p", 40, 2048, None, Some("R:\\cargo-target")));
+    }
+
+    #[test]
+    fn missing_unknown_repeated_or_malformed_keys_are_refused() {
+        assert!(parse(&FULL.replace("budget-s 40\n", ""), "", &no_env).unwrap_err().contains("\"budget-s\" missing"));
+        assert!(parse(&format!("{FULL}jobs 4\n"), "", &no_env).unwrap_err().contains("unknown key"));
+        assert!(parse(&format!("{FULL}name q\n"), "", &no_env).unwrap_err().contains("twice"));
+        assert!(parse(&FULL.replace("budget-s 40", "budget-s forty"), "", &no_env).unwrap_err().contains("whole number"));
+        assert!(parse(&FULL.replace("budget-s 40", "budget-s"), "", &no_env).unwrap_err().contains("no value"));
+    }
+
+    #[test]
+    fn the_environment_overrides_one_key_for_one_run() {
+        let env = |k: &str| (k == "FORGE_TARGET").then(|| "R:\\other".to_string());
+        assert_eq!(parse(FULL, "", &env).unwrap().target, "R:\\other");
+        let env = |k: &str| (k == "FORGE_BUDGET_S").then(|| "90".to_string());
+        assert_eq!(parse(FULL, "", &env).unwrap().budget_s, 90);
+    }
+
+    #[test]
+    fn the_machine_file_places_every_project_and_the_project_wins() {
+        let machine = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nbudget-s 40\n";
+        let s = parse("name abc\nworkdir rs\nbudget-s 90\n", machine, &no_env).unwrap();
+        assert_eq!((s.target.as_str(), s.workdir.as_str(), s.budget_s), ("R:\\cargo-target\\abc", "rs", 90));
+        assert!(parse("name a/b\nworkdir .\n", machine, &no_env).unwrap_err().contains("names a folder"));
+        assert!(parse("workdir .\n", machine, &no_env).unwrap_err().contains("\"name\" missing"));
+    }
+}

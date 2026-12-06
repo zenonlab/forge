@@ -1,0 +1,25 @@
+# forge: ONE compile door for every Rust project (see README.md, CONTRACT.md).
+# WARNING: ZERO external crates (std only): forge must build on any machine, offline, in seconds.
+# Many small crates: pure decisions never depend on I/O, all OS knowledge in forge-os, the binary assembles.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+forge-config = { path = "crates/forge-config" }
+forge-decide = { path = "crates/forge-decide" }
+forge-os = { path = "crates/forge-os" }
+stack-plan = { path = "crates/stack-plan" }
+
+# forge starts on every build: small and fast.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,277 @@
+//! THE ONLY OS KNOWLEDGE of forge: the machine-wide lock, what the machine has left, starting cargo in its
+//! own process group and stopping ONLY that tree, file-tree size/copy/removal, modification times.
+//! `std` only. `unsafe` lives ONLY in the Windows FFI block below (kernel32, documented signatures).
+//! WARNING: a stop is NEVER a wide kill (no `pkill cargo`, no machine-wide taskkill): only the tree forge
+//! started. A wide kill would end another session's build or an unrelated tool.
+//! WARNING: the lock is the KERNEL's, released when its holder dies (Windows named mutex: an abandoned mutex
+//! is handed to the next waiter; Unix `flock`). Never a pid file.
+
+use std::fs::File;
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub use forge_decide::Reading;
+
+/// Seconds since 1970.
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Modification time of `p` in seconds since 1970, `None` if absent.
+pub fn mtime(p: &Path) -> Option<u64> {
+    let t = std::fs::metadata(p).ok()?.modified().ok()?;
+    t.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
+}
+
+/// The machine-wide lock, held while this value lives.
+pub struct MachineLock {
+    #[cfg(windows)]
+    _handle: win::Handle,
+    #[cfg(unix)]
+    _file: File,
+}
+
+/// Takes the lock named `name` WITHOUT waiting: `Ok(None)` = another build holds it.
+/// Windows: the kernel mutex of that name (`Local\...`), the same object the former scripts took, so forge
+/// and a script not yet moved never build at once. Unix: `flock` on `/tmp/forge-<name>.lock`.
+pub fn try_lock(name: &str) -> Result<Option<MachineLock>, String> {
+    #[cfg(windows)]
+    {
+        Ok(win::try_mutex(name)?.map(|h| MachineLock { _handle: h }))
+    }
+    #[cfg(unix)]
+    {
+        let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        let path = PathBuf::from(format!("/tmp/forge-{safe}.lock"));
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| format!("REFUSED: lock {} ({e})", path.display()))?;
+        match f.try_lock() {
+            Ok(()) => Ok(Some(MachineLock { _file: f })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => Err(format!("REFUSED: lock {} ({e})", path.display())),
+        }
+    }
+}
+
+/// What the machine has left, for the drive holding `dir`.
+pub fn reading(dir: &Path) -> Reading {
+    #[cfg(windows)]
+    {
+        let (ram, commit) = win::memory();
+        Reading { disk_mb: win::disk_free_mb(dir), ram_mb: ram, commit_mb: commit }
+    }
+    #[cfg(unix)]
+    {
+        let (ram, commit) = unix::memory();
+        Reading { disk_mb: unix::disk_free_mb(dir), ram_mb: ram, commit_mb: commit }
+    }
+}
+
+/// Starts `program args` in `dir` with `env`, in ITS OWN process group, stdio inherited (the caller sees
+/// cargo live).
+pub fn start(program: &str, args: &[String], dir: &Path, env: &[(&str, String)]) -> Result<Child, String> {
+    let mut c = Command::new(program);
+    c.args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v)));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        c.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
+    c.spawn().map_err(|e| format!("REFUSED: cannot start {program} in {} ({e})", dir.display()))
+}
+
+/// Stops the child's whole tree, and only it.
+/// `pid` is the child `start` returned (its process group on Unix: the whole group goes).
+pub fn stop_tree(pid: u32) {
+    #[cfg(unix)]
+    let _ = Command::new("kill").arg("-KILL").arg(format!("-{pid}")).stdin(Stdio::null()).status();
+    #[cfg(windows)]
+    let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// Bytes under `p` (symbolic links not followed), skipping relative paths `skip` refuses.
+pub fn tree_bytes(p: &Path, skip: &dyn Fn(&str) -> bool) -> u64 {
+    fn walk(root: &Path, d: &Path, skip: &dyn Fn(&str) -> bool, total: &mut u64) {
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        for e in rd.flatten() {
+            let path = e.path();
+            let rel = path.strip_prefix(root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+            if skip(&rel) {
+                continue;
+            }
+            match e.file_type() {
+                Ok(t) if t.is_dir() => walk(root, &path, skip, total),
+                Ok(t) if t.is_file() => *total += e.metadata().map(|m| m.len()).unwrap_or(0),
+                _ => {}
+            }
+        }
+    }
+    let mut t = 0;
+    walk(p, p, skip, &mut t);
+    t
+}
+
+/// Copies the tree `from` into `to` (created), skipping relative paths `skip` refuses, keeping
+/// modification times (cargo judges freshness by them: a copy with new times would rebuild everything).
+pub fn copy_tree(from: &Path, to: &Path, skip: &dyn Fn(&str) -> bool) -> Result<u64, String> {
+    fn walk(root: &Path, d: &Path, to: &Path, skip: &dyn Fn(&str) -> bool, n: &mut u64) -> Result<(), String> {
+        std::fs::create_dir_all(to).map_err(|e| format!("{} ({e})", to.display()))?;
+        for e in std::fs::read_dir(d).map_err(|e| format!("{} ({e})", d.display()))?.flatten() {
+            let path = e.path();
+            let rel = path.strip_prefix(root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+            if skip(&rel) {
+                continue;
+            }
+            let dest = to.join(e.file_name());
+            match e.file_type() {
+                Ok(t) if t.is_dir() => walk(root, &path, &dest, skip, n)?,
+                Ok(t) if t.is_file() => {
+                    *n += std::fs::copy(&path, &dest).map_err(|e| format!("{} ({e})", path.display()))?;
+                    if let Ok(m) = std::fs::metadata(&path).and_then(|m| m.modified()) {
+                        let _ = File::options().write(true).open(&dest).and_then(|f| f.set_modified(m));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    let mut n = 0;
+    walk(from, from, to, skip, &mut n)?;
+    Ok(n)
+}
+
+/// Removes a whole tree; returns the bytes it held (counted before, never re-read from the disk).
+pub fn remove_tree(p: &Path) -> Result<u64, String> {
+    let n = tree_bytes(p, &|_| false);
+    std::fs::remove_dir_all(p).map_err(|e| format!("{} ({e})", p.display()))?;
+    Ok(n)
+}
+
+/// `rustc -vV` (the toolchain is part of the library cache's fingerprint).
+pub fn rustc_version() -> String {
+    Command::new("rustc").arg("-vV").stdin(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+}
+
+#[cfg(unix)]
+mod unix {
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    /// (MemAvailable, CommitLimit - Committed_AS) in MB from /proc/meminfo; `None` where absent (macOS).
+    pub fn memory() -> (Option<u64>, Option<u64>) {
+        let Ok(t) = std::fs::read_to_string("/proc/meminfo") else { return (None, None) };
+        let kb = |k: &str| t.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<u64>().ok());
+        let commit = match (kb("CommitLimit:"), kb("Committed_AS:")) {
+            (Some(l), Some(c)) => Some(l.saturating_sub(c) / 1024),
+            _ => None,
+        };
+        (kb("MemAvailable:").map(|v| v / 1024), commit)
+    }
+
+    /// Free MB of the file system holding `dir` (POSIX `df -Pk`, on every Unix).
+    pub fn disk_free_mb(dir: &Path) -> Option<u64> {
+        let o = Command::new("df").arg("-Pk").arg(dir).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        let t = String::from_utf8_lossy(&o.stdout);
+        t.lines().nth(1)?.split_whitespace().nth(3)?.parse::<u64>().ok().map(|k| k / 1024)
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod win {
+    //! kernel32 calls, signatures from the Win32 documentation. Each `unsafe` block passes only pointers to
+    //! locals that outlive the call.
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    #[repr(C)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateMutexW(attributes: *mut c_void, initial_owner: i32, name: *const u16) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
+        fn ReleaseMutex(handle: *mut c_void) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+        fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    }
+
+    const WAIT_OBJECT_0: u32 = 0;
+    const WAIT_ABANDONED: u32 = 0x80;
+    const MB: u64 = 1024 * 1024;
+
+    fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// An owned mutex handle, released and closed on drop.
+    pub struct Handle(*mut c_void);
+
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            // SAFETY: the handle came from CreateMutexW and is owned by this thread (taken by the wait).
+            unsafe {
+                ReleaseMutex(self.0);
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    pub fn try_mutex(name: &str) -> Result<Option<Handle>, String> {
+        let n = wide(std::ffi::OsStr::new(name));
+        // SAFETY: `n` is a NUL-terminated UTF-16 string alive for the call.
+        let h = unsafe { CreateMutexW(std::ptr::null_mut(), 0, n.as_ptr()) };
+        if h.is_null() {
+            return Err(format!("REFUSED: cannot open the machine lock {name}"));
+        }
+        // SAFETY: `h` is a valid mutex handle. A wait of 0 ms never blocks.
+        match unsafe { WaitForSingleObject(h, 0) } {
+            // An ABANDONED mutex: its previous holder died; the kernel handed it to us.
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Some(Handle(h))),
+            _ => {
+                // SAFETY: we close our own handle; the mutex stays held by its owner.
+                unsafe { CloseHandle(h) };
+                Ok(None)
+            }
+        }
+    }
+
+    /// (available physical RAM, commit headroom) in MB.
+    pub fn memory() -> (Option<u64>, Option<u64>) {
+        let mut m = MemoryStatusEx { length: std::mem::size_of::<MemoryStatusEx>() as u32, memory_load: 0, total_phys: 0, avail_phys: 0, total_page_file: 0, avail_page_file: 0, total_virtual: 0, avail_virtual: 0, avail_extended_virtual: 0 };
+        // SAFETY: `m` is a properly sized and initialised MEMORYSTATUSEX.
+        if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
+            return (None, None);
+        }
+        (Some(m.avail_phys / MB), Some(m.avail_page_file / MB))
+    }
+
+    pub fn disk_free_mb(dir: &Path) -> Option<u64> {
+        let root = dir.ancestors().last().unwrap_or(dir);
+        let w = wide(root.as_os_str());
+        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+        // SAFETY: `w` is NUL-terminated; the three outputs are locals.
+        (unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut avail, &mut total, &mut free) } != 0).then_some(avail / MB)
+    }
+}
