@@ -35,13 +35,15 @@ sleeps on it.
       forge.conf to the PC's machine file (same values): a 3 GB floor starved the 2 GB bench VM forever.
 
 ## 0. Arbiter, still open (06/12)
-- [ ] Bench VM (2 GB, no swap), measured: the coquille's first build (never measured) started on 4 jobs,
-      gave way 4 -> 2 -> 1 and was cut (7) in 58 s, SSH unreachable meanwhile; its build zone is a tmpfs
-      (690 MB of RAM on that VM). Done since: the coquille built ALONE on that VM, no swap, desktop
-      stopped, target on disk, runner none: code 0 at 1 job, need measured 791 MB (over 3 turns, cargo
-      keeping its crates; a user unit died with its SSH session, the bench now runs a system unit).
-      Still open: one uninterrupted build from empty, the desktop running, and the zone's place decided by
-      the machine (tmpfs only where RAM allows), the coquille built there through compiler.sh.
+- [x] The coquille on native Linux (06/12, 6 GB copy of the bench VM, desktop running, from empty): the SAME
+      forge.conf, its runner compiler.sh, nothing overridden: code 0 in 191 s, zone 3 272 MiB in tmpfs, two
+      give-ways under pressure (4 -> 2 -> 1 job, PSI 1.6 %), no cut.
+- [x] Case 3 on native Linux (06/12, same machine): forge building on 1 job, nekora beside it, then an eater
+      of available memory minus 180 MB: the youngest (nekora) gave way 6.3 s after the eater started, three
+      times (6 -> 3 -> 1 job), then both ended with code 0 (nekora 16.9 s).
+- [ ] The RAM drive gone (Windows removed R: under memory exhaustion, 06/12 17:26): forge refuses (4) and a
+      human puts it back through the admin door. Machine key naming the command that brings the drive back,
+      run by forge once the memory left is over the reserve again (never while the machine is short).
 - [x] Alone on 1 job, the coquille was cut on the VM at PSI full avg10 1.1 % with 1 399 MB left (182 s in):
       a cut now needs the reserve eaten or 60 % held 30 s (systemd-oomd's defaults, test red then green).
 - [x] A never-measured build started with every core and froze the 2 GB VM before the first watch turn:
@@ -52,6 +54,12 @@ sleeps on it.
       Linux build is proven by its CI on the dev server (`npm run ci`), not through forge.
 - [ ] The whole Nekora through forge on a Linux machine that holds it: forge, its machine file and the cargo
       wrapper installed on the dev server (one command), then `outils/serveur-dev.sh` through forge.
+- [x] A lone one-job build below the RAM reserve on Linux is left to the kernel (cut at PSI 60 % held 30 s;
+      oom_score_adj 1000 aims the kernel's killer at the build): the 2 GB VM had thrown away 234 s at 217 MB.
+- [x] Measured needs survive a reboot (Unix /var/tmp; Arch's /tmp is a tmpfs: every need was lost when the
+      VM restarted, so every project built alone again on 1 GB a job).
+- [x] The coquille on the 2 GB VM, declared: its build zone (3.2 GB measured) cannot live in that RAM, and a
+      zone on a disk is refused by name (operator: builds never on an SSD; compiler.sh code 9 in 48 ms).
 - [ ] Watch faster than once a second on Linux: a PSI trigger (kernel Documentation/accounting/psi.rst,
       poll() on /proc/pressure/memory wakes on a stall threshold) instead of the 1 s turn.
 - [ ] A build that gave way is admitted again at once, often while the eater still holds the memory: it

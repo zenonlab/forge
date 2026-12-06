@@ -144,8 +144,14 @@ fn write_shared(path: &Path, text: &str) {
     }
 }
 
-fn need_file(project: &str) -> PathBuf {
-    shared_file(&format!("need-{project}"))
+/// Where a project's measured need lives: it must SURVIVE a reboot, or every project builds alone again on
+/// 1 GB a job after each start (Arch mounts /tmp as a tmpfs: measured 06/12/2026, every need gone after the
+/// bench VM restarted). Unix: /var/tmp, "preserved between system reboots" (FHS 3.0, 5.15), shared and sticky
+/// like /tmp; Windows: the temp folder, already kept. ⚠️ NEVER /tmp for a need (place notes may: they are
+/// believed only while their place is held).
+pub fn need_file(project: &str) -> PathBuf {
+    let f = shared_file(&format!("need-{project}"));
+    if cfg!(unix) { Path::new("/var/tmp").join(f.file_name().expect("shared_file names a file")) } else { f }
 }
 
 /// A project's need on THIS machine, as its last lone build left it: "<per job MB> <whole build MB>".

@@ -167,6 +167,17 @@ fn print_env_runner() -> &'static str {
     if cfg!(windows) { "runner cmd /c set" } else { "runner printenv" }
 }
 
+/// A measured need survives a reboot (Arch's /tmp is a tmpfs: every need was lost when the bench VM restarted).
+#[test]
+fn a_measured_need_is_kept_where_a_reboot_does_not_empty_it() {
+    let f = forge_os::need_file("door-reboot");
+    if cfg!(unix) {
+        assert!(f.starts_with("/var/tmp"), "{}", f.display());
+    } else {
+        assert!(f.starts_with(std::env::temp_dir()), "{}", f.display());
+    }
+}
+
 /// On true memory exhaustion the kernel kills the BUILD first, never the human's programs (forge-os `start`).
 #[cfg(target_os = "linux")]
 #[test]

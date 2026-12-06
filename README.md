@@ -67,7 +67,8 @@ the machine (held while cargo runs, freed on kill, shared between users); the CI
   ends or dies; a waiting build sleeps on the oldest running place: the kernel wakes it, never a timer.
 - A project's need is MEASURED on each machine by its last lone build (`forge --status`): one job's
   biggest process (Windows: the job object's PeakProcessMemoryUsed; Unix: getrusage of the children) and
-  the whole build's peak (Windows: PeakJobMemoryUsed; else RAM sampled each second). It reserves the
+  the whole build's peak (Windows: PeakJobMemoryUsed; else RAM sampled each second), kept where a reboot
+  does not empty it (Unix /var/tmp, Windows the temp folder). It reserves the
   smaller of jobs x one job and its whole peak; its whole peak fits = every core, otherwise as many jobs
   as fit (`CARGO_BUILD_JOBS`). Never measured = it runs alone, on 1 GB a job (its first build is its
   measure; every core on a 2 GB machine froze it before the first watch turn, 06/12/2026). Measured
