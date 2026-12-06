@@ -209,3 +209,42 @@ fn hold_lock_holds_until_stdin_closes_and_believes_a_claim_only_while_held() {
     assert_eq!(stale.wait().unwrap().code(), Some(0));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A runner that prints at once, then lives far longer than any bound here (no build, no network).
+fn long_runner(d: &Path) -> (String, String) {
+    if cfg!(windows) {
+        ("runner ping -n 60".into(), "127.0.0.1".into())
+    } else {
+        std::fs::write(d.join("started"), "started\n").unwrap();
+        ("runner tail -n +1 -f".into(), d.join("started").display().to_string())
+    }
+}
+
+#[test]
+fn killing_forge_stops_its_build_tree() {
+    use std::io::Read;
+    let d = scratch("killed");
+    let (runner, arg) = long_runner(&d);
+    conf(&d, &d.join("target"), &lock_name("killed"), &runner);
+    let mut c = Command::new(env!("CARGO_BIN_EXE_forge"));
+    c.arg(&arg).current_dir(&d).env("FORGE_MACHINE_CONF", d.join("no-machine-file"));
+    for k in ["FORGE_TARGET", "FORGE_BUDGET_S", "FORGE_FLOOR_DISK_MB", "FORGE_EVICT_ROOT", "FORGE_LOCK"] {
+        c.env_remove(k);
+    }
+    let mut f = c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    // The build shares forge's stdout: its first byte proves it runs; EOF proves every holder is gone.
+    let mut out = f.stdout.take().unwrap();
+    let mut first = [0u8; 1];
+    assert_eq!(out.read(&mut first).unwrap(), 1, "the build never started");
+    // The hardest death, uncatchable (SIGKILL on Unix, TerminateProcess on Windows): nothing runs in forge.
+    f.kill().unwrap();
+    let _ = f.wait();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = out.read_to_end(&mut Vec::new());
+        let _ = tx.send(());
+    });
+    // A BOUND, not a wait: the kernel wakes the reader the moment the last holder dies.
+    assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "forge was killed but its build still runs (orphaned)");
+    let _ = std::fs::remove_dir_all(&d);
+}

@@ -46,6 +46,10 @@ matter are this machine's: forge keeps the lock, floors, budget and eviction her
 must not take it again, or it waits for itself. `forge --hold-lock` believes that claim only while the
 lock is really held, so a stale variable never lets a second build through.
 
+A build dies with forge, however forge dies (Ctrl-C, `timeout`, `kill -9`): on Unix a guard (`forge --guard`,
+started by forge, never by hand) leads the build's process group and kills it when its pipe from forge
+closes; on Windows forge sits in a job object the kernel closes with it. No orphan build keeps running.
+
 ## A plain `cargo` under the same lock (Linux, WSL)
 `sudo sh tools/cargo-lock.sh` wraps the distribution's `/usr/bin/cargo`: every cargo (an agent, an editor, a
 script) waits for the machine lock through `forge --hold-lock` (`forge.exe` first under WSL: the Windows

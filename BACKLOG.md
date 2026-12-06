@@ -18,6 +18,13 @@ sleeps on it.
       assay, banc, ctxroute-policies, ctxroute-rs, forge, nekora; a removed hook line is red (seen).
 - [x] Linux: every test of the workspace green in WSL Arch (17 passed, 06/12); stack and forge in
       /usr/local/bin there.
+- [x] A build dies with forge, however forge dies (06/12). Measured before: on native Arch, `timeout` ended
+      forge and its cargo (own process group) ran 50 s more, the next build blocked on the directory lock.
+      Unix: a guard born first leads the build's process group and kills it on its pipe's EOF; Windows: forge
+      sits in a KILL_ON_JOB_CLOSE job object. Door test `killing_forge_stops_its_build_tree` (SIGKILL /
+      TerminateProcess) seen red, then green 5/5 on Windows and native Arch; the real case replayed: 0 cargo left.
+- [x] The whole coquille through forge on native Arch (06/12): the bench VM's image in a 6 GB proof machine,
+      the same forge.conf, `build --tests --bin coquille`: exit 0 in 116 s, build zone 3260 MiB.
 
 ## 1. Prove what is not proven yet (each a test that goes red)
 - [ ] F8 ceiling: a build over `ceiling-mb` exits 5 (door test with a tiny ceiling and a real tiny crate).
@@ -57,8 +64,6 @@ sleeps on it.
 - [ ] Nekora's dev server (`outils/serveur-dev.sh`) still runs a bare cargo there: give it forge (one
       `forge-machine.conf` + `cargo install --git`) and call `forge` instead. Nekora itself builds through
       native Linux forge (nekora-consignes, 5.2 s, 06/12).
-- [ ] The whole coquille through forge in the bench VM: not done (2 GB, Slint tree > its memory, same
-      measure as the fake PC bench); proven at the first real startup on E:.
 
 ## 3. Guards (fail-closed, seen red on a sabotage)
 - [x] Fleet guard (06/12): `stack fleet` checks every Rust repository under the folders given, in
@@ -101,10 +106,15 @@ sleeps on it.
       publishes main: its ci-probe.sh pushes probe branches (another contract, kept).
 - [ ] Duplicate English commit checks: assay's and ctxroute-policies' own commit-msg lines run beside the
       stack's; keep one door (stack) once its detector is proven as strict on their corpora.
-- [ ] A fleet guard: every Rust repository under Desktop has a stack.conf and `stack check` green.
+- [x] A fleet guard: every Rust repository under Desktop has a stack.conf and `stack check` green
+      (`stack fleet`, at every session start).
 
 ## Known, not proven (outside this finish line)
 - C++ builds (neurocore compiler.ps1, MSVC code page, sd.cpp, llama.cpp): same door later, not forge v1.
+- Seen once (06/12, native Arch proof machine): a one-piece touch recompiled 22 crates (i18n, xdg, leaf
+  crates) after builds cut mid-way from another launch context (ssh vs systemd-run). Not reproduced to date:
+  the same switch then rebuilt only the 8 crates that depend on the piece (2.4 s). Next sighting: run with
+  CARGO_LOG=cargo::core::compiler::fingerprint=info and read the reason before anything else.
 
 ## Inventory of the scripts replaced (06/12, read from the sources; each line = a capability forge MUST keep)
 ### Common (written N times today, ONE clause each in forge)

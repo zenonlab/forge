@@ -292,7 +292,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         None => ("cargo", cargo_args.to_vec()),
     };
     let started = Instant::now();
-    let mut child = match forge_os::start(program, &args, &work, &env) {
+    // ⚠️ The build's tree dies with forge, however forge dies (forge_os::TreeGuard): `guard` is released on
+    // every path where forge itself ends the build, NEVER dropped silently.
+    let (mut child, mut guard) = match forge_os::start(program, &args, &work, &env) {
         Ok(c) => c,
         Err(e) => {
             say(&e);
@@ -301,16 +303,16 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
     };
     // The KERNEL says when cargo ends (a waiting thread), never a polling loop: the main thread only wakes
     // once a second to judge the floors and the budget (the only legitimate timer: running vs stuck cannot be decided).
-    let pid = child.id();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(child.wait().map(|st| st.code().unwrap_or(1)).unwrap_or(1));
     });
     let budget = Duration::from_secs(s.budget_s);
     let mut grace_used = false;
-    let stop = |m: String, code: i32| {
-        forge_os::stop_tree(pid);
+    let mut stop = |m: String, code: i32| {
+        guard.stop();
         let _ = rx.recv_timeout(Duration::from_secs(5));
+        guard.release();
         say(&m);
         journal(s, &m);
         code
@@ -343,6 +345,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             }
         }
     };
+    guard.release();
     let _ = std::fs::write(target.join(STAMP), forge_os::now().to_string());
     let secs = started.elapsed().as_secs_f32();
     if code == 0 {
@@ -381,6 +384,10 @@ fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() == 1 && args[0] == "--hold-lock" {
         std::process::exit(hold_lock());
+    }
+    // Started by forge itself next to each build on Unix (forge_os::start), never by hand.
+    if args.len() == 1 && args[0] == "--guard" {
+        std::process::exit(forge_os::guard_main());
     }
     let code = match load(&mut args) {
         Err(e) => {

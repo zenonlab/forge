@@ -1,6 +1,8 @@
 //! THE ONLY OS KNOWLEDGE of forge: the machine-wide lock, what the machine has left, starting cargo in its
 //! own process group and stopping ONLY that tree, file-tree size/copy/removal, modification times.
 //! `std` only. `unsafe` lives ONLY in the Windows FFI block below (kernel32, documented signatures).
+//! A build forge starts dies with forge, however forge dies (`TreeGuard`: a guard process on Unix, a job
+//! object on Windows).
 //! WARNING: a stop is NEVER a wide kill (no `pkill cargo`, no machine-wide taskkill): only the tree forge
 //! started. A wide kill would end another session's build or an unrelated tool.
 //! WARNING: the lock is the KERNEL's, released when its holder dies (Windows named mutex: an abandoned mutex
@@ -103,23 +105,103 @@ pub fn reading(dir: &Path) -> Reading {
     }
 }
 
+/// A build's process tree, bound to forge's life: when forge dies, HOWEVER it dies (Ctrl-C, `timeout`, `kill`,
+/// SIGKILL, TerminateProcess), the KERNEL ends the tree. Without this, cargo lives in its own process group
+/// (so the budget can stop exactly its tree), a signal that ends forge never reaches it, and the build runs
+/// on orphaned, holding its build directory (measured 06/12 on native Arch: `timeout` ended forge, its cargo
+/// ran 50 s more, the next build blocked on the directory lock).
+/// Unix: a guard (`forge --guard`) is born FIRST and leads a new process group; cargo is born INTO that group.
+/// The guard reads a pipe from forge: the kernel closes it when forge dies, the guard wakes on EOF and kills
+/// its whole group. There is no instant where cargo lives unguarded (a guard started after cargo raced:
+/// a test killed forge in between, seen red 06/12).
+/// Windows: the OS does it: forge sits in a job object with KILL_ON_JOB_CLOSE before it starts anything;
+/// every descendant inherits the job; forge's death closes the last handle and the kernel ends the tree.
+/// ⚠️ NEVER a signal handler instead: SIGKILL and TerminateProcess run nothing in the dying process. NEVER a
+/// polling watcher (a timer where the kernel knows, pid reuse).
+pub struct TreeGuard {
+    /// The id `stop_tree` takes: the process group on Unix (the guard's pid), cargo's pid on Windows.
+    tree: u32,
+    #[cfg(unix)]
+    guard: Option<(Option<std::process::ChildStdin>, Child)>,
+}
+
+/// The word forge writes to its guard when the build ended or forge stopped it: the guard stops nothing.
+#[cfg(unix)]
+const GUARD_RELEASE: &[u8] = b"released\n";
+
 /// Starts `program args` in `dir` with `env`, in ITS OWN process group, stdio inherited (the caller sees
-/// cargo live).
-pub fn start(program: &str, args: &[String], dir: &Path, env: &[(&str, String)]) -> Result<Child, String> {
+/// cargo live), its tree bound to forge's life (`TreeGuard`). No guard = no build (fail-closed).
+pub fn start(program: &str, args: &[String], dir: &Path, env: &[(&str, String)]) -> Result<(Child, TreeGuard), String> {
     let mut c = Command::new(program);
     c.args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v)));
+    let refused = |e: std::io::Error| format!("REFUSED: cannot start {program} in {} ({e})", dir.display());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        c.process_group(0);
+        let exe = std::env::current_exe().map_err(|e| format!("REFUSED: forge cannot find itself to guard its build ({e})"))?;
+        let mut g = Command::new(exe);
+        g.arg("--guard").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+        let mut guard = g.spawn().map_err(|e| format!("REFUSED: cannot start the guard of the build ({e})"))?;
+        let mut tree = TreeGuard { tree: guard.id(), guard: Some((guard.stdin.take(), guard)) };
+        c.process_group(tree.tree as i32);
+        match c.spawn() {
+            Ok(child) => Ok((child, tree)),
+            Err(e) => {
+                tree.release();
+                Err(refused(e))
+            }
+        }
     }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        win::kill_tree_with_me()?;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         c.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        let child = c.spawn().map_err(refused)?;
+        let tree = child.id();
+        Ok((child, TreeGuard { tree }))
     }
-    c.spawn().map_err(|e| format!("REFUSED: cannot start {program} in {} ({e})", dir.display()))
+}
+
+impl TreeGuard {
+    /// Stops the build's whole tree, and only it.
+    pub fn stop(&self) {
+        stop_tree(self.tree);
+    }
+
+    /// The build is over (ended, or stopped by forge): the guard leaves WITHOUT stopping anything, and never
+    /// outlives this call (the group id may be reused from then on). Called again: nothing.
+    pub fn release(&mut self) {
+        #[cfg(unix)]
+        if let Some((stdin, mut child)) = self.guard.take() {
+            if let Some(mut s) = stdin {
+                use std::io::Write;
+                let _ = s.write_all(GUARD_RELEASE);
+            }
+            let _ = child.wait();
+        }
+    }
+}
+
+/// `forge --guard` (Unix, started by `start` only): waits for its standard input to close. Closed after the
+/// release word: nothing to stop. Closed without it: forge died, its own process group (the build) is killed.
+pub fn guard_main() -> i32 {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        let mut got = Vec::new();
+        let _ = std::io::stdin().read_to_end(&mut got);
+        if got != GUARD_RELEASE {
+            stop_tree(std::process::id());
+        }
+        0
+    }
+    #[cfg(windows)]
+    {
+        eprintln!("forge: --guard is Unix only (Windows binds the build through a job object)");
+        4
+    }
 }
 
 /// Environment handing `var=value` to the child and, on Windows, ACROSS WSL: WSLENV lists the variables
@@ -270,6 +352,67 @@ mod win {
         fn CloseHandle(handle: *mut c_void) -> i32;
         fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
         fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+        fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(job: *mut c_void, class: i32, info: *const c_void, length: u32) -> i32;
+        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
+    }
+
+    /// JOBOBJECT_BASIC_LIMIT_INFORMATION (winnt.h): natural C layout, LARGE_INTEGER = i64, SIZE_T = usize.
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicLimit {
+        per_process_user_time: i64,
+        per_job_user_time: i64,
+        limit_flags: u32,
+        min_working_set: usize,
+        max_working_set: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    /// JOBOBJECT_EXTENDED_LIMIT_INFORMATION (winnt.h): basic limits, IO_COUNTERS (six u64), four SIZE_T.
+    #[repr(C)]
+    #[derive(Default)]
+    struct ExtendedLimit {
+        basic: BasicLimit,
+        io: [u64; 6],
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory: usize,
+        peak_job_memory: usize,
+    }
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+
+    /// Puts THIS process in a new job that kills every process in it when its last handle closes. The handle
+    /// is kept for the process's whole life ON PURPOSE (never closed): it closes when forge dies, however it
+    /// dies, and the kernel then ends every descendant (they inherit the job). Once per process.
+    pub fn kill_tree_with_me() -> Result<(), String> {
+        static DONE: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+        DONE.get_or_init(|| {
+            // SAFETY: null attributes and name are documented as allowed; `info` is a local that outlives the
+            // call and its exact size is passed; GetCurrentProcess returns a pseudo-handle that needs no close.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+                if job.is_null() {
+                    return Err(format!("REFUSED: no job object to bind the build to forge ({})", std::io::Error::last_os_error()));
+                }
+                let mut info = ExtendedLimit::default();
+                info.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let size = std::mem::size_of::<ExtendedLimit>() as u32;
+                if SetInformationJobObject(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, (&info as *const ExtendedLimit).cast(), size) == 0
+                    || AssignProcessToJobObject(job, GetCurrentProcess()) == 0
+                {
+                    return Err(format!("REFUSED: forge cannot bind its build to itself (job object: {})", std::io::Error::last_os_error()));
+                }
+            }
+            Ok(())
+        })
+        .clone()
     }
 
     const WAIT_OBJECT_0: u32 = 0;
