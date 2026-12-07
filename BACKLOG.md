@@ -60,10 +60,10 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       in WSL (publication runs from Windows, so nothing uses the gap today).
 
 ## 0. Arbiter, still open (06/12)
-- [ ] A forge whose caller died stays alive (07/12: a bench step cut at its limit killed powershell.exe under WSL,
-      forge.exe kept place 0 and 6 444 MB reserved, no child, waiting in the memory door for 10 min, every other
-      build behind it). Done = forge ends, releasing its place and its door claim, when its parent process ends
-      while it waits (place or door), proven by a test that kills the parent and sees the place free.
+- [ ] The memory door wakes a waiter only when a HOLDER ends (07/12 15:40: `forge test` waiting for 2 685 + 512 MB
+      while the door had 3 358 MB, the bench VM its only holder, idle for 10 min). Done = a waiter re-decides when
+      memory comes back by other means (Windows memory resource notification, Linux PSI trigger, never a timer),
+      proven by a test where memory freed outside the ledger wakes it.
 - [ ] The door tests leave their slot notes and need files in the temp folder (`forge-Local_forge-door-<pid>-*`,
       `forge-need-forge-door-<pid>-*`: 9 + 3 seen on 07/12): each test removes what it wrote, proven by a count.
 - [x] The coquille on native Linux (06/12, 6 GB copy of the bench VM, desktop running, from empty): the SAME

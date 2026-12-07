@@ -25,6 +25,21 @@ const LOCK_HELD: &str = "FORGE_LOCK_HELD";
 /// Journal size cap: past it, the older half is dropped.
 const JOURNAL_MAX: u64 = 256 * 1024;
 
+/// The build runs (set right after `forge_os::start`, cleared when it gives way): a caller that ends then lets it
+/// finish (its incremental work is kept); a caller that ends while forge WAITS ends forge (`caller_ended`).
+static BUILDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CALLER_GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// ⚠️ NEVER keep waiting for a caller that is gone: the place and the door claim would block every other build
+/// for nothing (07/12/2026, twice). Code 7 (cut); the kernel releases the place, the door drops the claim.
+fn caller_ended() {
+    CALLER_GONE.store(true, std::sync::atomic::Ordering::SeqCst);
+    if !BUILDING.load(std::sync::atomic::Ordering::SeqCst) {
+        say("CUT: the caller ended while this build waited: nobody waits for it, place and memory claim released");
+        std::process::exit(7);
+    }
+}
+
 fn say(s: &str) {
     eprintln!("forge: {s}");
 }
@@ -325,6 +340,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         say(&format!("REFUSED: cannot create {} or {} ({e})", target.display(), temp.display()));
         return REFUSED;
     }
+    forge_os::on_caller_end(caller_ended);
     let mut adm = match admission(&s.lock, Some(&s.name), s.floor_ram_mb, &target, u32::MAX) {
         Ok(a) => a,
         Err(e) => {
@@ -388,7 +404,10 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         let beside = forge_decide::beside_mb(s.ram_target, forge_os::read_disk_need(&s.name));
         let disk_before = forge_os::reading(&target).disk_mb;
         let (mut child, mut guard) = match forge_os::start(&format!("{}{}", forge_os::BUILD_JOB, s.name), adm.ceiling, beside, s.priority, program, &args, &work, &env) {
-            Ok(c) => c,
+            Ok(c) => {
+                BUILDING.store(true, std::sync::atomic::Ordering::SeqCst);
+                c
+            }
             Err(e) => {
                 say(&e);
                 return REFUSED;
@@ -560,6 +579,11 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             Err(jobs) => {
                 let lock = s.lock.clone();
                 drop(adm);
+                // It gave way and waits again: a caller already gone ends it now (never a wait for nobody).
+                BUILDING.store(false, std::sync::atomic::Ordering::SeqCst);
+                if CALLER_GONE.load(std::sync::atomic::Ordering::SeqCst) {
+                    caller_ended();
+                }
                 adm = match admission(&lock, Some(&s.name), s.floor_ram_mb, &target, jobs) {
                     Ok(a) => a,
                     Err(e) => {
@@ -638,4 +662,23 @@ fn main() {
         },
     };
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod caller_guard {
+    /// The caller watch is armed BEFORE the first wait (place or door): a caller killed while forge waits ends
+    /// forge (07/12/2026: two orphans held the machine's builds). Red on a sabotage: the watch removed.
+    #[test]
+    fn the_caller_watch_is_armed_before_the_first_wait() {
+        assert_eq!(armed_first(include_str!("main.rs")), Ok(()));
+        let sab = include_str!("main.rs").replace("\r\n", "\n").replacen("    forge_os::on_caller_end(caller_ended);\n", "", 1);
+        assert!(armed_first(&sab).is_err(), "guard blind to the watch removed");
+    }
+
+    fn armed_first(src: &str) -> Result<(), String> {
+        let src = src.replace("\r\n", "\n");
+        let w = src.find("    forge_os::on_caller_end(caller_ended);\n").ok_or("caller watch never armed")?;
+        let a = src.find("let mut adm = match admission(").ok_or("no first admission")?;
+        if w < a { Ok(()) } else { Err("caller watch armed after the first wait".into()) }
+    }
 }

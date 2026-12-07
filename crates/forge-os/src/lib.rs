@@ -352,6 +352,19 @@ pub struct TreeGuard {
     hold: Option<admit::Hold>,
 }
 
+/// Runs `then` (on another thread) once the process that started forge has ended: its caller no longer waits.
+/// ⚠️ WHY: under WSL, killing the Linux side of a Windows program (the bench's powershell.exe running compiler.ps1)
+/// ends THAT program only, never its children: forge outlived its caller, kept its place and its door claim, every
+/// other build behind it (07/12/2026, twice in 15 minutes). Windows: the caller's process handle, waited on by the
+/// kernel (never a timer); a parent born after forge is a reused pid = already gone. Unix: nothing watched — the
+/// caller's process group carries forge and the bench kills its group (assay `stop_tree`); declared, not proven.
+pub fn on_caller_end(then: fn()) {
+    #[cfg(windows)]
+    win::on_caller_end(then);
+    #[cfg(not(windows))]
+    let _ = then;
+}
+
 /// The name every build carries in the memory door's ledger: `forge <project>`.
 pub const BUILD_JOB: &str = "forge ";
 
@@ -692,6 +705,28 @@ mod win {
         fn QueryInformationJobObject(job: *mut c_void, class: i32, info: *mut c_void, length: u32, returned: *mut u32) -> i32;
         fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
         fn GetCurrentProcess() -> *mut c_void;
+        fn GetCurrentProcessId() -> u32;
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
+        fn Process32FirstW(snapshot: *mut c_void, entry: *mut ProcessEntry) -> i32;
+        fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn GetProcessTimes(process: *mut c_void, creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    /// PROCESSENTRY32W (tlhelp32.h): ULONG_PTR = usize, MAX_PATH = 260.
+    #[repr(C)]
+    pub struct ProcessEntry {
+        size: u32,
+        usage: u32,
+        pid: u32,
+        default_heap: usize,
+        module: u32,
+        threads: u32,
+        parent: u32,
+        priority_base: i32,
+        flags: u32,
+        exe: [u16; 260],
     }
 
     /// JOBOBJECT_BASIC_LIMIT_INFORMATION (winnt.h): natural C layout, LARGE_INTEGER = i64, SIZE_T = usize.
@@ -851,6 +886,105 @@ mod win {
         let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
         // SAFETY: `w` is NUL-terminated; the three outputs are locals.
         (unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut avail, &mut total, &mut free) } != 0).then_some(avail / MB)
+    }
+
+    const TH32CS_SNAPPROCESS: u32 = 2;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const ERROR_INVALID_PARAMETER: u32 = 87;
+
+    /// The parent pid of `pid`, read from the kernel's process list (`None` = not listed).
+    pub fn parent_of(pid: u32) -> Option<u32> {
+        // SAFETY: a snapshot handle we close; `e` is a sized, zeroed PROCESSENTRY32W.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap.is_null() || snap as isize == -1 {
+                return None;
+            }
+            let mut e: ProcessEntry = std::mem::zeroed();
+            e.size = std::mem::size_of::<ProcessEntry>() as u32;
+            let mut found = None;
+            let mut ok = Process32FirstW(snap, &mut e);
+            while ok != 0 {
+                if e.pid == pid {
+                    found = Some(e.parent);
+                    break;
+                }
+                ok = Process32NextW(snap, &mut e);
+            }
+            CloseHandle(snap);
+            found
+        }
+    }
+
+    fn created(process: *mut c_void) -> Option<u64> {
+        let (mut c, mut x, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
+        // SAFETY: four local outputs; `process` is a handle with query rights.
+        (unsafe { GetProcessTimes(process, &mut c, &mut x, &mut k, &mut u) } != 0).then_some(c)
+    }
+
+    /// Calls `then` on a thread once `pid` ends; at once when it is already gone. `born_before` = the creation
+    /// time it must not exceed (a later one is a reused pid, so the process meant is gone). A process we may
+    /// not open (another user's) is never watched: `then` is NOT called on a guess.
+    pub fn watch_end(pid: u32, born_before: Option<u64>, then: impl FnOnce() + Send + 'static) {
+        // SAFETY: OpenProcess returns a handle we own (closed below) or null.
+        let h = unsafe { OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if h.is_null() {
+            // SAFETY: reads this thread's last error, set by the failed OpenProcess.
+            if unsafe { GetLastError() } == ERROR_INVALID_PARAMETER {
+                then();
+            }
+            return;
+        }
+        if matches!((created(h), born_before), (Some(c), Some(b)) if c > b) {
+            // SAFETY: our own handle.
+            unsafe { CloseHandle(h) };
+            then();
+            return;
+        }
+        let raw = h as usize;
+        std::thread::spawn(move || {
+            let h = raw as *mut c_void;
+            // SAFETY: the handle stays open until this thread closes it after the kernel signals the exit.
+            unsafe {
+                WaitForSingleObject(h, INFINITE);
+                CloseHandle(h);
+            }
+            then();
+        });
+    }
+
+    pub fn on_caller_end(then: fn()) {
+        // SAFETY: pseudo-handle and pid of this process, never closed.
+        let (me, mine) = unsafe { (GetCurrentProcessId(), created(GetCurrentProcess())) };
+        if let Some(parent) = parent_of(me) {
+            watch_end(parent, mine, then);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        /// The kernel names our child's parent, and its end is seen when it ends, not before (07/12/2026: forge
+        /// outlived its caller twice). The 5 s bound only keeps a broken watch from hanging the suite.
+        #[test]
+        fn a_process_end_is_seen_by_the_kernel_and_its_parent_is_named() {
+            let mut c = Command::new("findstr").arg("x").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().expect("findstr");
+            assert_eq!(super::parent_of(c.id()), Some(std::process::id()), "the child's parent is this test");
+            let (tx, rx) = mpsc::channel();
+            super::watch_end(c.id(), None, move || tx.send(()).expect("send"));
+            assert!(rx.try_recv().is_err(), "a living process is not reported ended");
+            c.stdin.take().expect("stdin").write_all(b"").expect("write");
+            c.wait().expect("wait");
+            rx.recv_timeout(Duration::from_secs(5)).expect("its end was never seen");
+            let (tx, rx) = mpsc::channel();
+            super::watch_end(c.id(), Some(0), move || tx.send(()).expect("send"));
+            rx.recv_timeout(Duration::from_secs(5)).expect("a gone (or reused) pid is reported ended at once");
+        }
     }
 }
 

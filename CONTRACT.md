@@ -87,3 +87,9 @@ changing its clause in the same commit.
   `door::a_build_that_hits_its_memory_ceiling_grows_its_need_and_starts_again`,
   `door::a_runner_that_says_it_hit_its_ceiling_grows_its_need_and_starts_again`,
   `forge-os::door_guard::the_build_is_born_through_the_memory_door_only`.
+- F16. A caller that ends while forge WAITS (machine lock, place or memory door) ends forge: exit 7 « CUT: the
+  caller ended while this build waited », its place and door claim released by the kernel. A build already running
+  is let finish (its incremental work is kept). Windows: the caller's process handle waited on by the kernel, a
+  parent born after forge = a reused pid = gone (WSL ends a Windows program, never its children). Unix: the
+  caller's process group carries forge (declared, not proven). Tests: `forge-os::win::tests::a_process_end_is_seen_by_the_kernel_and_its_parent_is_named`,
+  `caller_guard::the_caller_watch_is_armed_before_the_first_wait`.
