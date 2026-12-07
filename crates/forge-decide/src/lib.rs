@@ -127,7 +127,16 @@ impl Need {
 }
 
 /// One more build of a project whose need is `need` (`None` = never measured on this machine).
-/// `room_mb` = RAM available now − the machine's reserve − what the running builds reserved and may still take.
+/// Room for this build's jobs (MB): RAM left − the machine's reserve − what the running builds reserved and may
+/// still take − what the memory door promised to jobs that are NOT builds (a VM, local AI).
+/// ⚠️ The door's promises MUST be subtracted: the door counts them, so an arbiter that does not chooses jobs the
+/// door then makes WAIT, silently, for memory only that job's end gives back (07/12/2026: 12 jobs, 6 444 MB,
+/// beside a bench VM that may still take 2 593; the bench step was cut at 120 s and its forge left waiting).
+pub fn room(ram_mb: u64, reserve_mb: u64, builds_reserved_mb: u64, door_promised_mb: u64) -> u64 {
+    ram_mb.saturating_sub(reserve_mb).saturating_sub(builds_reserved_mb).saturating_sub(door_promised_mb)
+}
+
+/// `room_mb` = `room`: RAM available now − the machine's reserve − the running builds − the door's other promises.
 /// ⚠️ A build ALONE always starts (1 job at least): refusing it would never finish anything; the pressure
 /// watch then halves its jobs. A never-measured project starts only ALONE (its first build is its measure).
 pub fn admit(room_mb: u64, running: usize, need: Option<Need>, cores: u32) -> Admit {
@@ -327,6 +336,17 @@ mod ceiling_tests {
 
 #[cfg(test)]
 mod tests {
+    /// The door's promises to a VM shrink the jobs to what the door will grant, never a wait (07/12/2026 numbers).
+    #[test]
+    fn room_counts_what_the_door_promised_beside_builds() {
+        let need = Some(Need { per_job_mb: 537, whole_mb: 6_444 });
+        let r = room(9_592, 3_072, 0, 2_593);
+        assert_eq!(r, 3_927);
+        let Admit::Start { jobs } = admit(r, 0, need, 12) else { panic!("a build alone always starts") };
+        assert!(need.unwrap().reserve(jobs) <= r, "{jobs} jobs reserve more than the door grants");
+        assert_eq!(room(1_000, 3_072, 0, 0), 0);
+    }
+
     use super::*;
 
     #[test]

@@ -352,6 +352,17 @@ pub struct TreeGuard {
     hold: Option<admit::Hold>,
 }
 
+/// The name every build carries in the memory door's ledger: `forge <project>`.
+pub const BUILD_JOB: &str = "forge ";
+
+/// What the memory door promised to jobs that are NOT builds (a bench VM, local AI) and they may still take (MB).
+/// ⚠️ Builds are excluded: the arbiter counts them itself (still_reserved). A door it cannot read counts 0 here,
+/// and the door itself then refuses by name: never a guess made twice.
+pub fn door_promised_mb() -> u64 {
+    let Ok(s) = admit::settings() else { return 0 };
+    admit::holders(&s).iter().filter(|h| !h.name.starts_with(BUILD_JOB)).map(|h| h.may_grow_mb()).sum()
+}
+
 /// The word forge writes to its guard when the build ended or forge stopped it: the guard stops nothing.
 #[cfg(unix)]
 const GUARD_RELEASE: &[u8] = b"released\n";

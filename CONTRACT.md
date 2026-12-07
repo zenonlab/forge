@@ -8,7 +8,9 @@ changing its clause in the same commit.
   refused (4). Tests: `forge-config` (7 tests), `door::an_unknown_key_is_refused_with_4`.
 - F2. ONE arbiter per machine decides under the `lock` (held for the decision only): a build starts with
   as many jobs as its measured need fits in the memory left minus `floor-ram-mb` minus what the running
-  builds still reserve; its whole peak fits = every core; alone = always starts (1 job at least); never
+  builds still reserve minus what the memory door promised to jobs that are not builds (a VM: the door
+  counts it, so jobs it would not grant are never chosen; `forge-decide::room`,
+  `room_counts_what_the_door_promised_beside_builds`); its whole peak fits = every core; alone = always starts (1 job at least); never
   measured = alone only. Otherwise it waits on the oldest running build's place: "waiting for room: ...",
   the kernel wakes it. Places are kernel locks (one per core) released at death; a note is believed only
   while its place is held. Tests: `forge-decide::the_arbiter_fills_the_machine_and_never_more`,

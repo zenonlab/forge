@@ -123,7 +123,7 @@ fn admission(lock: &str, project: Option<&str>, reserve_mb: u64, dir: &Path, cap
         let ram = forge_os::memory_left(forge_os::reading(dir));
         let run = forge_os::running(lock, None);
         let need = ram.and(project.and_then(forge_os::read_need));
-        let room = ram.map_or(0, |r| r.saturating_sub(reserve_mb).saturating_sub(still_reserved(&run, r)));
+        let room = ram.map_or(0, |r| forge_decide::room(r, reserve_mb, still_reserved(&run, r), forge_os::door_promised_mb()));
         if let forge_decide::Admit::Start { jobs } = forge_decide::admit(room, run.len(), need, cores) {
             let jobs = jobs.min(cap.max(1));
             // Unmeasured: it reserves ALL the room (nothing starts beside it until it is measured).
@@ -387,7 +387,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // What the build will write to a RAM-disk target is memory too (the disk driver's): held beside.
         let beside = forge_decide::beside_mb(s.ram_target, forge_os::read_disk_need(&s.name));
         let disk_before = forge_os::reading(&target).disk_mb;
-        let (mut child, mut guard) = match forge_os::start(&format!("forge {}", s.name), adm.ceiling, beside, s.priority, program, &args, &work, &env) {
+        let (mut child, mut guard) = match forge_os::start(&format!("{}{}", forge_os::BUILD_JOB, s.name), adm.ceiling, beside, s.priority, program, &args, &work, &env) {
             Ok(c) => c,
             Err(e) => {
                 say(&e);
