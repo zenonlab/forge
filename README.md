@@ -116,8 +116,10 @@ Then write `forge-machine.conf` beside the forge executable (keys below) for thi
     stack check                                                   red while a piece is missing
     stack fleet [--hook] [--exceptions <file>] <folder>...        every Rust repository under the folders
 `stack.conf` (closed keys) declares visibility, the shared gates (`assay gates`) run before every commit,
-the commit language and the build (forge, or a declared own script). A public project carries every gate
-and English commits; a private one writes the reason of each gate it leaves out. The install is
+the commit language and the build (forge, or a declared own script). `gates all`, or `gates all except a,b
+# reason`: a project names what it SKIPS, never what it carries, so a gate added to assay applies to every
+project at once; the gate list is `assay gates --list`, never copied here. A public project carries every
+gate and English commits; a private one writes the reason of the gates it skips. The install is
 idempotent: it merges one line into `.githooks/pre-commit` and `commit-msg`, sets `core.hooksPath` and
 keeps the hooks LF (`.gitattributes`).
 `stack fleet` runs `stack check` on every git repository tracking a Cargo.toml directly under the folders,

@@ -516,7 +516,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             // The runner's own word counts too (`ceiling-exit`): a WSL build is killed in its scope, out of sight.
             Ok(code) if code != 0 && (hit || s.ceiling_exit == Some(code)) => {
                 let at = guard.ceiling_mb().unwrap_or(adm.ceiling.1);
-                let grown = forge_decide::grown_need(forge_os::read_need(&s.name), at);
+                let grown = forge_decide::grown_need(forge_os::read_need(&s.name), at, adm.jobs);
                 forge_os::write_need(&s.name, grown);
                 let m = format!("OVER ITS MEMORY CEILING: cargo failed at the {at} MB the door gave it; its need is now {} MB, it starts again", grown.whole_mb);
                 say(&m);

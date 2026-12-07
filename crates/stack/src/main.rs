@@ -6,7 +6,7 @@
 //!   stack publish <message file>                                   the tree as one public commit (see `publish`)
 //!   stack fleet [--hook] [--exceptions <file>] <folder>...         every Rust repository under the folders (see `fleet`)
 //! What a project carries: `forge.conf` (compiles through forge) or a declared own build; `stack.conf`
-//! (visibility, gates, commit language); `.githooks/pre-commit` running `assay gates --only <gates>`;
+//! (visibility, gates, commit language); `.githooks/pre-commit` running `assay gates [--skip <gates>]`;
 //! `.githooks/commit-msg` refusing a non-English message where declared; `core.hooksPath`; hooks kept LF.
 //! This file only assembles: every decision is in `stack-plan` (pure, tested).
 #![forbid(unsafe_code)]
@@ -41,6 +41,22 @@ fn workdir(root: &Path) -> Option<String> {
 
 fn hooks_dir(root: &Path) -> Option<PathBuf> {
     git(root, &["config", "core.hooksPath"]).filter(|s| !s.is_empty()).map(|p| root.join(p))
+}
+
+/// assay's gates (`assay gates --list`): THE list, never a copy in stack (`stack_plan::parse_gate_list`).
+fn known_gates() -> Result<Vec<String>, String> {
+    let o = Command::new("assay").args(["gates", "--list"]).stdin(Stdio::null()).output().map_err(|e| format!("REFUSED: assay not on PATH ({e}): build it in the assay repository (forge build --release -p assay)"))?;
+    let out = String::from_utf8_lossy(&o.stdout);
+    if !o.status.success() {
+        return Err(format!("REFUSED: `assay gates --list` failed ({}): install the current assay", out.trim()));
+    }
+    stack_plan::parse_gate_list(&out)
+}
+
+/// `stack.conf` of `root`, judged against assay's gates.
+fn conf_at(root: &Path) -> Result<StackConf, String> {
+    let text = std::fs::read_to_string(root.join("stack.conf")).map_err(|_| "REFUSED: no stack.conf at the repository root (stack install)".to_string())?;
+    stack_plan::parse(&text, &known_gates()?)
 }
 
 /// `assay gates --only <g>` in `root`: Ok(findings count), Err = cannot measure.
@@ -86,16 +102,16 @@ fn install(args: &[String]) -> Result<i32, String> {
         write_new(&root.join("forge.conf"), &format!("# Read by forge (one compile door for every Rust project); where builds live is the machine's own file.\nname {name}\nworkdir {w}\n"), &mut done)?;
     }
     if !root.join("stack.conf").exists() {
-        let (mut clean, mut dirty) = (Vec::new(), Vec::new());
+        let known = known_gates()?;
+        let mut dirty = Vec::new();
         if !public {
-            for g in stack_plan::GATES {
-                match measure_gate(&root, g)? {
-                    0 => clean.push(g),
-                    n => dirty.push((g, n)),
+            for g in &known {
+                if let n @ 1.. = measure_gate(&root, g)? {
+                    dirty.push((g.as_str(), n));
                 }
             }
         }
-        write_new(&root.join("stack.conf"), &stack_plan::initial_conf(public, &clean, &dirty, &build), &mut done)?;
+        write_new(&root.join("stack.conf"), &stack_plan::initial_conf(public, &dirty, &build), &mut done)?;
     }
     let hooks = match hooks_dir(&root) {
         Some(d) => d,
@@ -148,7 +164,7 @@ fn missing_at(root: &Path, tell: bool) -> Vec<String> {
             missing.push("stack.conf (run: stack install --public|--private)".into());
             None
         }
-        Ok(t) => match stack_plan::parse(&t) {
+        Ok(t) => match known_gates().and_then(|k| stack_plan::parse(&t, &k)) {
             Ok(c) => Some(c),
             Err(e) => {
                 missing.push(e);
@@ -165,17 +181,14 @@ fn missing_at(root: &Path, tell: bool) -> Vec<String> {
             },
             Build::Own(r) => say(&format!("builds through its own script (declared): {r}")),
         }
-        if !c.gates.is_empty() {
-            let o = Command::new("assay").args(["gates", "--only", &c.gates.join(",")]).current_dir(&root).stdin(Stdio::null()).output();
-            match o {
-                Ok(o) if o.status.success() => {}
-                Ok(o) => missing.push(format!("gates {} are red:\n{}", c.gates.join(","), String::from_utf8_lossy(&o.stdout).trim_end())),
-                Err(e) => missing.push(format!("assay not on PATH ({e})")),
-            }
+        let o = Command::new("assay").arg("gates").args(stack_plan::gate_args(c)).current_dir(&root).stdin(Stdio::null()).output();
+        match o {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => missing.push(format!("gates are red:\n{}", String::from_utf8_lossy(&o.stdout).trim_end())),
+            Err(e) => missing.push(format!("assay not on PATH ({e})")),
         }
-        let out = stack_plan::left_out(c);
-        if !out.is_empty() {
-            say(&format!("gates NOT carried (declared): {} # {}", out.join(", "), c.gates_left_out_reason.as_deref().unwrap_or("")));
+        if !c.skipped.is_empty() {
+            say(&format!("gates NOT carried (declared): {} # {}", c.skipped.join(", "), c.skipped_reason.as_deref().unwrap_or("")));
         }
     }
     match hooks_dir(&root) {
@@ -252,15 +265,9 @@ fn fleet(args: &[String]) -> Result<i32, String> {
 
 fn hook(args: &[String]) -> Result<i32, String> {
     let root = repo_root()?;
-    let text = std::fs::read_to_string(root.join("stack.conf")).map_err(|_| "REFUSED: no stack.conf at the repository root (stack install)".to_string())?;
-    let c = stack_plan::parse(&text)?;
+    let c = conf_at(&root)?;
     match args.first().map(String::as_str) {
-        Some("pre-commit") => {
-            if c.gates.is_empty() {
-                return Ok(0);
-            }
-            Ok(if gates_pass(&root, &c.gates)? { 0 } else { 1 })
-        }
+        Some("pre-commit") => Ok(if gates_pass(&root, &c)? { 0 } else { 1 }),
         Some("commit-msg") => {
             let file = args.get(1).ok_or("REFUSED: commit-msg needs the message file")?;
             if !c.english_commits {
@@ -282,9 +289,9 @@ fn hook(args: &[String]) -> Result<i32, String> {
     }
 }
 
-/// `assay gates --only <gates>` in `dir`, output shown: Ok(true) = clean.
-fn gates_pass(dir: &Path, gates: &[String]) -> Result<bool, String> {
-    let st = Command::new("assay").args(["gates", "--only", &gates.join(",")]).current_dir(dir).stdin(Stdio::null()).status().map_err(|e| format!("REFUSED: assay not on PATH ({e})"))?;
+/// The project's gates (`assay gates [--skip ...]`) in `dir`, output shown: Ok(true) = clean.
+fn gates_pass(dir: &Path, c: &StackConf) -> Result<bool, String> {
+    let st = Command::new("assay").arg("gates").args(stack_plan::gate_args(c)).current_dir(dir).stdin(Stdio::null()).status().map_err(|e| format!("REFUSED: assay not on PATH ({e})"))?;
     Ok(st.success())
 }
 
@@ -309,8 +316,7 @@ fn git_authed_out(root: &Path, header: &str, args: &[&str]) -> Result<String, St
 /// `PERSONAL_DATA_GUARD_TERMS_FILE` (the private list the private-word gate reads).
 fn publish(args: &[String]) -> Result<i32, String> {
     let root = repo_root()?;
-    let text = std::fs::read_to_string(root.join("stack.conf")).map_err(|_| "REFUSED: no stack.conf at the repository root (stack install)".to_string())?;
-    let c = stack_plan::parse(&text)?;
+    let c = conf_at(&root)?;
     if !c.public {
         return Err("REFUSED: stack.conf declares this project private; only a public project is published".into());
     }
@@ -338,12 +344,12 @@ fn publish(args: &[String]) -> Result<i32, String> {
     let _ = std::fs::remove_dir_all(&scan);
     std::fs::create_dir_all(&scan).map_err(|e| e.to_string())?;
     std::fs::write(scan.join("message.txt"), &msg).map_err(|e| e.to_string())?;
-    let judged = git(&scan, &["init", "-q"]).and(git(&scan, &["add", "message.txt"])).ok_or("REFUSED: cannot prepare the message check".to_string()).and_then(|_| gates_pass(&scan, &c.gates));
+    let judged = git(&scan, &["init", "-q"]).and(git(&scan, &["add", "message.txt"])).ok_or("REFUSED: cannot prepare the message check".to_string()).and_then(|_| gates_pass(&scan, &c));
     let _ = std::fs::remove_dir_all(&scan);
     if !judged? {
         return Err("REFUSED: the message fails the gates (read above)".into());
     }
-    if !gates_pass(&root, &c.gates)? {
+    if !gates_pass(&root, &c)? {
         return Err("REFUSED: the tree fails the gates (read above)".into());
     }
     let header = stack_plan::basic_auth(&token);

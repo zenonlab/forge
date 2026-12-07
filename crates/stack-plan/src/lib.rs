@@ -2,13 +2,11 @@
 //! and how a git hook gets the stack's line without losing what it already does.
 //! No I/O here: every input is a value, so every rule is tested without a repository.
 //! WARNING: a PUBLIC project carries EVERY shared gate and English commit messages, no exception key can
-//! lower that (a public history cannot be taken back). A private project declares the gates it carries;
-//! the gates it does not carry are printed by `stack check` with their reason, never silent.
+//! lower that (a public history cannot be taken back). A private project names the gates it SKIPS, each
+//! with its reason; every other gate applies, so a gate added to assay later covers every project at once.
+//! 🛑 The list of gates is NEVER written here: it is `assay gates --list` (assay's `GATES`), passed in as
+//! `known`. A copy here drifted once already; a second list is a second source and is forbidden.
 #![forbid(unsafe_code)]
-
-/// The shared gates of `assay gates`, in its order. WARNING: the same list as `assay_gates::scan::GATES`
-/// (another repository): the hook passes these names to `--only`, and assay refuses an unknown one BY NAME.
-pub const GATES: [&str; 6] = ["english", "machine-path", "email", "fleet-ip", "identity", "private-word"];
 
 /// Every key of `stack.conf`, closed list, every key required.
 pub const KEYS: [&str; 4] = ["visibility", "gates", "commit-language", "build"];
@@ -24,18 +22,33 @@ pub enum Build {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StackConf {
     pub public: bool,
-    /// The gates the pre-commit hook runs (`assay gates --only ...`).
-    pub gates: Vec<String>,
+    /// The gates the project skips (`gates all except a,b # reason`); empty = every gate of assay.
+    pub skipped: Vec<String>,
     /// Commit messages must be English.
     pub english_commits: bool,
     pub build: Build,
-    /// Why a private project leaves gates out: the text after `#` on the `gates` line (required then).
-    pub gates_left_out_reason: Option<String>,
+    /// Why a private project skips gates: the text after `#` on the `gates` line (required then).
+    pub skipped_reason: Option<String>,
 }
 
-/// Parses `stack.conf`: `<key> <value>` per line, `#` comment; on the `gates` line the comment IS the
-/// reason a private project leaves gates out (required then).
-pub fn parse(text: &str) -> Result<StackConf, String> {
+/// The arguments after `assay gates` for this project: none (every gate) or `--skip a,b`.
+pub fn gate_args(c: &StackConf) -> Vec<String> {
+    if c.skipped.is_empty() { Vec::new() } else { vec!["--skip".into(), c.skipped.join(",")] }
+}
+
+/// assay's gates as `assay gates --list` prints them (one per line); none = refused (nothing would be judged).
+pub fn parse_gate_list(text: &str) -> Result<Vec<String>, String> {
+    let g: Vec<String> = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+    if g.is_empty() || g.iter().any(|x| !x.chars().all(|c| c.is_ascii_lowercase() || c == '-')) {
+        return Err(format!("REFUSED: `assay gates --list` gave no gate list ({:?}): install the current assay", text.trim()));
+    }
+    Ok(g)
+}
+
+/// Parses `stack.conf`: `<key> <value>` per line, `#` comment. `gates` is `all` or `all except a,b`; on that
+/// line the comment IS the reason a private project skips gates (required then). `known` = assay's gates.
+/// A skipped gate assay does not know is REFUSED (a dead skip, or a typo that would judge nothing less).
+pub fn parse(text: &str, known: &[String]) -> Result<StackConf, String> {
     let mut seen: Vec<(&str, String, Option<String>)> = Vec::new();
     for (i, raw) in text.lines().enumerate() {
         let (body, comment) = match raw.split_once('#') {
@@ -63,11 +76,18 @@ pub fn parse(text: &str) -> Result<StackConf, String> {
         v => return Err(format!("REFUSED: stack.conf: visibility \"{v}\" is public or private")),
     };
     let (gates_text, gates_comment) = get("gates")?;
-    let gates: Vec<String> = if gates_text == "none" { Vec::new() } else { gates_text.split(',').map(|g| g.trim().to_string()).collect() };
-    for g in &gates {
-        if !GATES.contains(&g.as_str()) {
-            return Err(format!("REFUSED: stack.conf: unknown gate \"{g}\" (one of: {})", GATES.join(", ")));
+    let skipped: Vec<String> = match gates_text.strip_prefix("all") {
+        Some("") => Vec::new(),
+        Some(rest) if rest.trim_start().starts_with("except ") => rest.trim_start()["except ".len()..].split(',').map(|g| g.trim().to_string()).collect(),
+        _ => return Err(format!("REFUSED: stack.conf: gates \"{gates_text}\" is `all` or `all except a,b` (a project names what it skips, never what it carries: a new gate then applies everywhere)")),
+    };
+    for g in &skipped {
+        if !known.contains(g) {
+            return Err(format!("REFUSED: stack.conf: unknown gate \"{g}\" (one of: {})", known.join(", ")));
         }
+    }
+    if !skipped.is_empty() && known.iter().all(|k| skipped.contains(k)) {
+        return Err("REFUSED: stack.conf: every gate skipped (nothing would be judged)".into());
     }
     let english_commits = match get("commit-language")?.0.as_str() {
         "english" => true,
@@ -79,19 +99,13 @@ pub fn parse(text: &str) -> Result<StackConf, String> {
         (v, reason) if v == "own" => Build::Own(reason.ok_or("REFUSED: stack.conf: `build own` needs its reason after # (which script, and when it moves to forge)")?),
         (v, _) => return Err(format!("REFUSED: stack.conf: build \"{v}\" is forge or own")),
     };
-    let left_out: Vec<&str> = GATES.iter().copied().filter(|g| !gates.iter().any(|x| x == g)).collect();
-    if public && (!left_out.is_empty() || !english_commits) {
-        return Err(format!("REFUSED: stack.conf: a public project carries every gate and English commits (missing: {})", if left_out.is_empty() { "commit-language english".to_string() } else { left_out.join(", ") }));
+    if public && (!skipped.is_empty() || !english_commits) {
+        return Err(format!("REFUSED: stack.conf: a public project carries every gate and English commits (missing: {})", if skipped.is_empty() { "commit-language english".to_string() } else { skipped.join(", ") }));
     }
-    if !left_out.is_empty() && gates_comment.is_none() {
-        return Err(format!("REFUSED: stack.conf: gates {} left out without a reason after # on the gates line", left_out.join(", ")));
+    if !skipped.is_empty() && gates_comment.is_none() {
+        return Err(format!("REFUSED: stack.conf: gates {} skipped without a reason after # on the gates line", skipped.join(", ")));
     }
-    Ok(StackConf { public, gates, english_commits, build, gates_left_out_reason: if left_out.is_empty() { None } else { gates_comment } })
-}
-
-/// The gates a project does not carry (printed by `stack check`).
-pub fn left_out(c: &StackConf) -> Vec<&'static str> {
-    GATES.iter().copied().filter(|g| !c.gates.iter().any(|x| x == g)).collect()
+    Ok(StackConf { public, english_commits, build, skipped_reason: if skipped.is_empty() { None } else { gates_comment }, skipped })
 }
 
 /// Where forge and stack are published: a contributor without `stack` installs it from there.
@@ -193,15 +207,16 @@ pub fn project_name(folder: &str) -> String {
     folder.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' }).collect()
 }
 
-/// `stack.conf` written by `stack install`. A private project starts with the gates that are clean TODAY;
-/// the others are left out with their measured count as the reason, for its owner to clean up.
-pub fn initial_conf(public: bool, clean: &[&str], dirty: &[(&str, usize)], build: &Build) -> String {
-    let (gates, reason) = if public {
-        (GATES.join(","), String::new())
+/// `stack.conf` written by `stack install`. A private project skips the gates that are NOT clean today, with
+/// their measured count as the reason, for its owner to clean up; every other gate applies (`all`).
+pub fn initial_conf(public: bool, dirty: &[(&str, usize)], build: &Build) -> String {
+    let (gates, reason) = if public || dirty.is_empty() {
+        ("all".to_string(), String::new())
     } else {
-        let g = if clean.is_empty() { "none".to_string() } else { clean.join(",") };
-        let r = if dirty.is_empty() { String::new() } else { format!(" # not clean at install: {}", dirty.iter().map(|(g, n)| format!("{g} {n} finding(s)")).collect::<Vec<_>>().join(", ")) };
-        (g, r)
+        (
+            format!("all except {}", dirty.iter().map(|(g, _)| *g).collect::<Vec<_>>().join(",")),
+            format!(" # not clean at install: {}", dirty.iter().map(|(g, n)| format!("{g} {n} finding(s)")).collect::<Vec<_>>().join(", ")),
+        )
     };
     let build = match build {
         Build::Forge => "forge".to_string(),
@@ -327,25 +342,41 @@ mod tests {
         assert!(hook_line("pre-commit").contains("cargo install --git https://github.com/zenonlab/forge stack"));
     }
 
-    const PUBLIC: &str = "visibility public\ngates english,machine-path,email,fleet-ip,identity,private-word\ncommit-language english\nbuild forge\n";
+    const PUBLIC: &str = "visibility public\ngates all\ncommit-language english\nbuild forge\n";
 
-    #[test]
-    fn a_public_project_carries_everything_and_nothing_lowers_it() {
-        assert!(parse(PUBLIC).unwrap().public);
-        let e = parse(&PUBLIC.replace("english,", "")).unwrap_err();
-        assert!(e.contains("carries every gate") && e.contains("english"), "{e}");
-        assert!(parse(&PUBLIC.replace("commit-language english", "commit-language any")).unwrap_err().contains("commit-language english"));
+    /// Any gate list: the names come from assay at run time, never from this crate.
+    fn known() -> Vec<String> {
+        ["english", "email", "heavy-door"].map(String::from).to_vec()
     }
 
     #[test]
-    fn a_private_project_says_why_it_leaves_gates_out() {
-        let t = "visibility private\ngates email\ncommit-language any\nbuild forge\n";
-        assert!(parse(t).unwrap_err().contains("without a reason"));
-        let c = parse(&t.replace("gates email", "gates email # French project, paths in docs")).unwrap();
-        assert_eq!(left_out(&c), vec!["english", "machine-path", "fleet-ip", "identity", "private-word"]);
-        assert!(parse(&t.replace("build forge", "build own")).unwrap_err().contains("needs its reason"));
-        assert!(parse(&t.replace("gates email", "gates mail # x")).unwrap_err().contains("unknown gate"));
-        assert!(parse(&format!("{t}jobs 4\n")).unwrap_err().contains("unknown key"));
+    fn a_public_project_carries_everything_and_nothing_lowers_it() {
+        let c = parse(PUBLIC, &known()).unwrap();
+        assert!(c.public && gate_args(&c).is_empty(), "every gate: no argument, a later gate applies too");
+        let e = parse(&PUBLIC.replace("gates all", "gates all except english # x"), &known()).unwrap_err();
+        assert!(e.contains("carries every gate") && e.contains("english"), "{e}");
+        assert!(parse(&PUBLIC.replace("commit-language english", "commit-language any"), &known()).unwrap_err().contains("commit-language english"));
+    }
+
+    #[test]
+    fn a_private_project_names_what_it_skips_with_its_reason() {
+        let t = "visibility private\ngates all except english,email\ncommit-language any\nbuild forge\n";
+        assert!(parse(t, &known()).unwrap_err().contains("without a reason"));
+        let c = parse(&t.replace("email\n", "email # French project\n"), &known()).unwrap();
+        assert_eq!(gate_args(&c), vec!["--skip".to_string(), "english,email".to_string()]);
+        assert_eq!(c.skipped_reason.as_deref(), Some("French project"));
+        assert!(parse(&t.replace("build forge", "build own"), &known()).unwrap_err().contains("needs its reason"));
+        assert!(parse(&t.replace("english,email", "mail # x"), &known()).unwrap_err().contains("unknown gate"));
+        assert!(parse(&t.replace("english,email", "english,email,heavy-door # x"), &known()).unwrap_err().contains("every gate skipped"));
+        assert!(parse(&t.replace("all except english,email", "english,email # x"), &known()).unwrap_err().contains("names what it skips"), "the old carried-list form");
+        assert!(parse(&format!("{t}jobs 4\n"), &known()).unwrap_err().contains("unknown key"));
+    }
+
+    #[test]
+    fn the_gate_list_comes_from_assay_and_an_empty_one_is_refused() {
+        assert_eq!(parse_gate_list("english\nheavy-door\n").unwrap(), vec!["english".to_string(), "heavy-door".to_string()]);
+        assert!(parse_gate_list("").is_err());
+        assert!(parse_gate_list("usage: assay gates [--only a,b]").is_err(), "an old assay answers with its usage");
     }
 
     #[test]
@@ -372,8 +403,9 @@ mod tests {
         assert_eq!(attributes_with(Some(".githooks/* text eol=lf\n")), None);
         assert_eq!(project_name("ctxroute-rs"), "ctxroute-rs");
         assert_eq!(project_name("Mon Projet"), "mon-projet");
-        let c = initial_conf(false, &["email"], &[("english", 3)], &Build::Forge);
-        assert!(parse(&c).is_ok(), "{c}");
-        assert!(parse(&initial_conf(true, &[], &[], &Build::Own("x".into()))).is_ok());
+        let c = initial_conf(false, &[("english", 3)], &Build::Forge);
+        assert_eq!(parse(&c, &known()).unwrap().skipped, vec!["english".to_string()], "{c}");
+        assert!(parse(&initial_conf(true, &[], &Build::Own("x".into())), &known()).is_ok());
+        assert!(parse(&initial_conf(false, &[], &Build::Forge), &known()).unwrap().skipped.is_empty());
     }
 }

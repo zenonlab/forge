@@ -187,17 +187,24 @@ pub fn ceiling(need: Option<Need>, reserved_mb: u64, room_mb: u64) -> (u64, u64)
 
 /// The need after a build failed AT its ceiling (the door says it hit it): its whole is twice that ceiling,
 /// so the next turn asks for more. ⚠️ Written ONLY on a hit: any other failure measures nothing.
-pub fn grown_need(known: Option<Need>, ceiling_mb: u64) -> Need {
+/// The `jobs` jobs together held more than the ceiling, so ONE job is deemed to need twice its share
+/// (`2 × ceiling / jobs`): ⚠️ without it a per-job need measured too low keeps buying as many jobs as before
+/// in the next, too small, ceiling, and the build fails at it again and again (07/12/2026: assay, 34 MB a job
+/// recorded, 12 jobs failed at 512, 702, 692 then 644 MB).
+pub fn grown_need(known: Option<Need>, ceiling_mb: u64, jobs: u32) -> Need {
     let whole = ceiling_mb.saturating_mul(2).max(known.map_or(0, |n| n.whole_mb));
-    Need { per_job_mb: known.map_or(UNMEASURED_JOB_MB, |n| n.per_job_mb).min(whole), whole_mb: whole }
+    let share = ceiling_mb.saturating_mul(2) / u64::from(jobs.max(1));
+    Need { per_job_mb: known.map_or(UNMEASURED_JOB_MB, |n| n.per_job_mb).max(share).min(whole), whole_mb: whole }
 }
 
-/// The need written after a build that SUCCEEDED: its job peak as measured, but a whole that never goes DOWN.
-/// ⚠️ NEVER the measured whole alone: a small incremental build measures little, the next full build would then
-/// fail at its ceiling and start again, every time (seen 06/12/2026: forge killed at 512 MB, 1024 after).
+/// The need written after a build that SUCCEEDED: neither its job peak nor its whole ever goes DOWN.
+/// ⚠️ NEVER the measured values alone: a small incremental build measures little (one small crate, 34 MB a
+/// job), the next full build would then start with as many jobs in too small a ceiling and fail at it, every
+/// time (06/12/2026: forge killed at 512 MB, 1024 after; 07/12: assay, four failures in a row). A need too
+/// high only costs parallelism; one too low costs the build.
 pub fn measured_need(known: Option<Need>, measured: Need) -> Need {
     let whole = measured.whole_mb.max(known.map_or(0, |n| n.whole_mb));
-    Need { per_job_mb: measured.per_job_mb.min(whole), whole_mb: whole }
+    Need { per_job_mb: measured.per_job_mb.max(known.map_or(0, |n| n.per_job_mb)).min(whole), whole_mb: whole }
 }
 
 /// What a build first writes to a RAM-disk target, before any measure (a first cargo build of a mid project).
@@ -287,10 +294,10 @@ mod ceiling_tests {
     }
 
     #[test]
-    fn a_small_build_never_lowers_the_whole() {
+    fn a_small_build_never_lowers_the_need() {
         let grown = Need { per_job_mb: 300, whole_mb: 1_024 };
         let small = Need { per_job_mb: 200, whole_mb: 250 };
-        assert_eq!(measured_need(Some(grown), small), Need { per_job_mb: 200, whole_mb: 1_024 });
+        assert_eq!(measured_need(Some(grown), small), grown, "neither the whole nor the job peak goes down");
         assert_eq!(measured_need(None, small), small);
         let big = Need { per_job_mb: 900, whole_mb: 4_000 };
         assert_eq!(measured_need(Some(grown), big), big);
@@ -304,11 +311,17 @@ mod ceiling_tests {
         assert_eq!(ceiling(Some(Need { per_job_mb: 1, whole_mb: 1 }), 1, 9_000), (CEILING_FLOOR_MB, CEILING_FLOOR_MB));
         assert_eq!(ceiling(None, 9_000, 9_000), (UNMEASURED_JOB_MB, 9_000));
         assert_eq!(ceiling(None, 0, 0), (UNMEASURED_JOB_MB, UNMEASURED_JOB_MB));
-        assert_eq!(grown_need(Some(n), 3_000), Need { per_job_mb: 500, whole_mb: 6_000 });
-        assert_eq!(grown_need(None, 2_000), Need { per_job_mb: UNMEASURED_JOB_MB, whole_mb: 4_000 });
+        assert_eq!(grown_need(Some(n), 3_000, 12), Need { per_job_mb: 500, whole_mb: 6_000 });
+        assert_eq!(grown_need(None, 2_000, 12), Need { per_job_mb: UNMEASURED_JOB_MB, whole_mb: 4_000 });
         // The next turn's ceiling is above the one it hit.
-        let (_, max) = ceiling(Some(grown_need(Some(n), 3_000)), 1_000, 99_000);
+        let (_, max) = ceiling(Some(grown_need(Some(n), 3_000, 12)), 1_000, 99_000);
         assert!(max > 3_000);
+        // 07/12: a per-job need measured too low (34 MB) grows with the hit, so the next turn buys fewer jobs.
+        let low = Need { per_job_mb: 34, whole_mb: 1_404 };
+        let g = grown_need(Some(low), 702, 12);
+        assert_eq!(g, Need { per_job_mb: 117, whole_mb: 1_404 });
+        assert_eq!(grown_need(Some(low), 702, 1).per_job_mb, 1_404, "one job alone failed: it needs twice the ceiling");
+        assert!(matches!(admit(702, 1, Some(g), 12), Admit::Start { jobs } if jobs < 12), "fewer jobs in the same room");
     }
 }
 
