@@ -8,6 +8,8 @@
 //! WARNING: the lock is the KERNEL's, released when its holder dies (Windows named mutex: an abandoned mutex
 //! is handed to the next waiter; Unix `flock`). Never a pid file.
 
+/// The memory door every build is born through (zenonlab/admit), for callers that must ask at the same door.
+pub use admit;
 use std::fs::File;
 use std::path::Path;
 use std::path::PathBuf;
@@ -365,7 +367,7 @@ const GUARD_RELEASE: &[u8] = b"released\n";
 /// ⚠️ LOWEST priority, always: the human's programs (a game, a browser) get the processor first, the builds take
 /// what is left (operator, 06/12/2026). Unix: `nice -n 19` (POSIX utility, inherited by every descendant);
 /// Windows: BELOW_NORMAL_PRIORITY_CLASS (inherited by children). A build is never slower when nobody else runs.
-pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, program: &str, args: &[String], dir: &Path, env: &[(&str, String)]) -> Result<(Child, TreeGuard), String> {
+pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority: u8, program: &str, args: &[String], dir: &Path, env: &[(&str, String)]) -> Result<(Child, TreeGuard), String> {
     let refused = |e: admit::Error| match e {
         admit::Error::Refused(r) => format!("REFUSED by the memory door: {r}"),
         e => format!("REFUSED: cannot start {program} in {} through the memory door ({e})", dir.display()),
@@ -386,7 +388,7 @@ pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, program: 
         let mut guard = g.spawn().map_err(|e| format!("REFUSED: cannot start the guard of the build ({e})"))?;
         let mut tree = TreeGuard { tree: guard.id(), guard: Some((guard.stdin.take(), guard)), hold: None };
         let group = tree.tree as i32;
-        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait: true, windows_creation_flags: 0, beside_mb };
+        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait: true, windows_creation_flags: 0, beside_mb, priority, yields: true };
         let started = admit::run(&req, "nice", |c| {
             c.args(["-n", "19", program]).args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v))).process_group(group);
         });
@@ -408,7 +410,7 @@ pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, program: 
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
         // The door's job is nested in forge's own (Windows 8+): forge's death still ends the tree.
-        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait: true, windows_creation_flags: CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS, beside_mb };
+        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait: true, windows_creation_flags: CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS, beside_mb, priority, yields: true };
         let job = admit::run(&req, program, |c| {
             c.args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v)));
         })
@@ -429,6 +431,12 @@ impl TreeGuard {
     /// Windows any time, Linux while the build runs (forge asks each watch turn).
     pub fn hit_ceiling(&self) -> bool {
         self.hold.as_ref().and_then(admit::Hold::hit_ceiling) == Some(true)
+    }
+
+    /// `Some(who)`: a more important job waits for this build's room at the door (a build always yields:
+    /// cargo keeps what it compiled, so stopping it loses only the crates in flight).
+    pub fn asked_to_yield(&self) -> Option<String> {
+        self.hold.as_ref().and_then(admit::Hold::asked_to_yield)
     }
 
     /// Stops the build's whole tree, and only it.

@@ -387,7 +387,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // What the build will write to a RAM-disk target is memory too (the disk driver's): held beside.
         let beside = forge_decide::beside_mb(s.ram_target, forge_os::read_disk_need(&s.name));
         let disk_before = forge_os::reading(&target).disk_mb;
-        let (mut child, mut guard) = match forge_os::start(&format!("forge {}", s.name), adm.ceiling, beside, program, &args, &work, &env) {
+        let (mut child, mut guard) = match forge_os::start(&format!("forge {}", s.name), adm.ceiling, beside, s.priority, program, &args, &work, &env) {
             Ok(c) => c,
             Err(e) => {
                 say(&e);
@@ -498,6 +498,11 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                     end(&mut guard, &format!("CUT: {why} with a single job and nothing else building: this machine cannot hold this build"));
                     return CUT;
                 }
+            }
+            // A more important job waits at the memory door for the room this build holds: it gives way
+            // with the same jobs, and the door lets it back once that job is done (admit's claim).
+            if gave_way.is_none() && let Some(who) = guard.asked_to_yield() {
+                gave_way = Some((format!("{who} matters more and waits for the memory this build holds"), adm.jobs));
             }
             if let Some((why, jobs)) = gave_way {
                 end(&mut guard, &format!("GAVE WAY: {why}; its tree was stopped, it starts again with {jobs} job(s) once there is room"));

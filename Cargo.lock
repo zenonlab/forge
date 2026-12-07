@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "admit"
 version = "0.1.0"
-source = "git+https://github.com/zenonlab/admit?rev=9e5d62846f14defd8b3c53b80f32d550afca3aa5#9e5d62846f14defd8b3c53b80f32d550afca3aa5"
+source = "git+https://github.com/zenonlab/admit?rev=c5e996e7b10508c06abb65d7b3679f35b7f0de5c#c5e996e7b10508c06abb65d7b3679f35b7f0de5c"
 dependencies = [
  "admit-decide",
 ]
@@ -13,7 +13,7 @@ dependencies = [
 [[package]]
 name = "admit-decide"
 version = "0.1.0"
-source = "git+https://github.com/zenonlab/admit?rev=9e5d62846f14defd8b3c53b80f32d550afca3aa5#9e5d62846f14defd8b3c53b80f32d550afca3aa5"
+source = "git+https://github.com/zenonlab/admit?rev=c5e996e7b10508c06abb65d7b3679f35b7f0de5c#c5e996e7b10508c06abb65d7b3679f35b7f0de5c"
 
 [[package]]
 name = "forge"

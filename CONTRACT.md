@@ -79,7 +79,9 @@ changing its clause in the same commit.
   forge's kernel ceiling cannot see, e.g. a WSL scope). A successful build never lowers the whole need
   (`forge_decide::measured_need`). On a RAM-disk target (`ram-target yes`) the door also holds what the build
   writes there (admit `beside_mb` = `forge_decide::beside_mb`, from the growth of free space measured by each
-  successful build, never lowered, 0 included). Tests: `door::a_ram_disk_growth_is_measured_from_zero_and_never_lowered`, `door::the_memory_door_refuses_a_build_the_machine_cannot_hold`,
+  successful build, never lowered, 0 included). The build carries the machine's `priority` (admit rank, always
+  yielding): a more important job waiting at the door makes it give way within a watch turn, and it starts again
+  once that job is done. Tests: `door::a_build_gives_way_to_a_more_important_job_and_starts_again_after_it`, `door::a_ram_disk_growth_is_measured_from_zero_and_never_lowered`, `door::the_memory_door_refuses_a_build_the_machine_cannot_hold`,
   `door::a_build_that_hits_its_memory_ceiling_grows_its_need_and_starts_again`,
   `door::a_runner_that_says_it_hit_its_ceiling_grows_its_need_and_starts_again`,
   `forge-os::door_guard::the_build_is_born_through_the_memory_door_only`.

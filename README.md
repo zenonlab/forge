@@ -41,6 +41,7 @@ scripts forge replaced: their callers kept working unchanged.
 | `bring-drive` | command that brings the build drive back when it is gone (a RAM disk the OS took away), run only while memory is above the floors, or `none` (refused) |
 | `ceiling-exit` | exit code by which the runner says the build hit the memory door's ceiling out of forge's sight (a WSL runner applies `ADMIT_CEILING_MB` in its own scope): the need grows and the build starts again; or `none` |
 | `ram-target` | `yes` when the build directory is on a RAM disk (Windows R:): what the build writes there is the disk driver's memory, out of the job's ceiling, so the door holds it BESIDE the ceiling (twice the biggest growth measured, 2048 MB before any measure); `no` for a real disk or a tmpfs (Linux charges tmpfs writes to the job). A machine key |
+| `priority` | The build's rank at the memory door (admit): 0 background, 1 builds, 2 what the human waits for. A waiting job of higher priority asks the build to give way: it stops ("GAVE WAY") and starts again by itself once that job is done. A machine key, a project may override it |
 | `linux` | how this machine runs a Linux command: `none` (directly) or a prefix (`wsl -d archlinux -u root --`); `{linux}` in any value is replaced by it |
 
 `runner` is for a build that runs elsewhere (a WSL distribution, a container) while the floors that

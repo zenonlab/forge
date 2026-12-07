@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 /// Every key forge reads, in the order a project file is written.
-pub const KEYS: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "ceiling-mb", "cache", "evict-root", "runner", "make-room", "bring-drive", "linux", "ceiling-exit", "ram-target"];
+pub const KEYS: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "ceiling-mb", "cache", "evict-root", "runner", "make-room", "bring-drive", "linux", "ceiling-exit", "ram-target", "priority"];
 
 /// A project's settings, read whole before anything runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +53,9 @@ pub struct Settings {
     /// held by the disk's driver, out of the job's kernel ceiling, so the door counts it BESIDE the ceiling.
     /// A MACHINE key. `false` where the target is a real disk, or a tmpfs (Linux charges it to the job).
     pub ram_target: bool,
+    /// The build's rank at the memory door (admit `priority`): a more important job (higher) may ask it
+    /// to give way; it then stops and starts again by itself once that job is done.
+    pub priority: u8,
     /// The command that brings the build drive back when it is gone (a RAM disk the OS took away under memory
     /// exhaustion, a machine just started), words split on spaces. `None` = a missing drive is refused.
     /// A MACHINE key: only the machine knows how its drive comes back (Windows: the RAM disk's admin door).
@@ -155,6 +158,7 @@ pub fn parse(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<String>)
             "no" => false,
             v => return Err(format!("REFUSED: forge.conf: \"ram-target\" must be yes or no, not \"{v}\"")),
         },
+        priority: get("priority")?.parse::<u8>().map_err(|_| "REFUSED: forge.conf: \"priority\" must be a number from 0 to 255 (0 background, 1 builds, 2 what the human waits for)".to_string())?,
         ceiling_exit: opt("ceiling-exit")?
             .map(|v| v.parse::<i32>().map_err(|_| "REFUSED: forge.conf: \"ceiling-exit\" must be an exit code or none".to_string()))
             .transpose()?,
@@ -165,7 +169,15 @@ pub fn parse(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<String>)
 mod tests {
     use super::*;
 
-    const FULL: &str = "name p\nworkdir .\ntarget R:\\cargo-target\\p # build\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\n";
+    const FULL: &str = "name p\nworkdir .\ntarget R:\\cargo-target\\p # build\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\n";
+
+    #[test]
+    fn priority_is_a_rank_from_0_to_255() {
+        assert_eq!(parse(FULL, "", &no_env).unwrap().priority, 1);
+        assert_eq!(parse(&FULL.replace("priority 1", "priority 0"), "", &no_env).unwrap().priority, 0);
+        assert!(parse(&FULL.replace("priority 1", "priority 256"), "", &no_env).unwrap_err().contains("0 to 255"));
+        assert!(parse(&FULL.replace("priority 1\n", ""), "", &no_env).is_err());
+    }
 
     #[test]
     fn ram_target_is_yes_or_no() {
@@ -247,7 +259,7 @@ mod tests {
 
     #[test]
     fn the_machine_file_places_every_project_and_the_project_wins() {
-        let machine = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nbudget-s 40\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\n";
+        let machine = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nbudget-s 40\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\n";
         let s = parse("name abc\nworkdir rs\nbudget-s 90\n", machine, &no_env).unwrap();
         assert_eq!((s.target.as_str(), s.workdir.as_str(), s.budget_s), ("R:\\cargo-target\\abc", "rs", 90));
         assert!(parse("name a/b\nworkdir .\n", machine, &no_env).unwrap_err().contains("names a folder"));

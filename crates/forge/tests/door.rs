@@ -20,7 +20,7 @@ fn scratch(tag: &str) -> PathBuf {
 
 fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
     let text = format!(
-        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\n",
+        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\n",
         project(lock),
         target.display(),
         dir.join("tmp").display()
@@ -190,6 +190,36 @@ const ROLE: &str = "FORGE_TEST_ROLE";
 /// Not a test of its own: the body a runner runs (`<this binary> --exact --quiet eater`). Without a role: nothing.
 #[test]
 fn eater() {
+    // `yield:<file>`: the first run holds its room until forge stops it; the next one succeeds.
+    if let Ok(r) = std::env::var(ROLE)
+        && let Some(mark) = r.strip_prefix("yield:")
+    {
+        if std::fs::metadata(mark).is_err() {
+            std::fs::write(mark, "").unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            std::process::exit(9);
+        }
+        return;
+    }
+    // `ask:<MB>`: a job that matters more (priority 2) asks the door for all the room but <MB>, then exits 0.
+    if let Ok(r) = std::env::var(ROLE)
+        && let Some(spare) = r.strip_prefix("ask:")
+    {
+        use forge_os::admit;
+        let left = admit::memory_left_mb().expect("memory left readable");
+        let want = left - spare.parse::<u64>().unwrap();
+        let req = admit::Request { name: "ai answer", max_mb: want, min_mb: None, wait: true, windows_creation_flags: 0, beside_mb: 0, priority: 2, yields: false };
+        let me = std::env::current_exe().unwrap();
+        match admit::run(&req, &me, |c| {
+            c.args(["--exact", "eater", "--quiet"]).env(ROLE, "");
+        }) {
+            Ok(mut j) => std::process::exit(if j.wait().unwrap().success() { 0 } else { 1 }),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        }
+    }
     // `once:<file>`: the runner says « hit my ceiling » (exit 12) the first time, then succeeds.
     if let Ok(r) = std::env::var(ROLE)
         && let Some(mark) = r.strip_prefix("once:")
@@ -259,6 +289,46 @@ fn a_runner_that_says_it_hit_its_ceiling_grows_its_need_and_starts_again() {
     let o = forge(&d, &["eater"], &[(ROLE, &format!("once:{}", mark.display()))]);
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     assert!(said(&o).contains("its need is now 1200 MB, it starts again"), "{}", said(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The relay (admit priority): a running build holds room a more important job needs. The job asks at the
+/// door, the build gives way within a watch turn ("GAVE WAY: ... matters more"), the job runs, and the build
+/// starts again by itself after it and ends well.
+#[test]
+fn a_build_gives_way_to_a_more_important_job_and_starts_again_after_it() {
+    let d = scratch("relay");
+    let lock = lock_name("relay");
+    let me = std::env::current_exe().unwrap();
+    conf(&d, &d.join("target"), &lock, &format!("runner {} --exact --quiet", me.display()));
+    // A big measure: the build holds GBs, so the margins below outlast what the suite's other tests eat meanwhile.
+    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 1_500, whole_mb: 1_500 });
+    let machine = d.join("admit.conf");
+    std::fs::write(&machine, "floor-mb 0\n").unwrap();
+    let ledger = d.join("admit-ledger");
+    let mark = d.join("yield");
+    let build = bare(&d)
+        .args(["eater"])
+        .env("ADMIT_MACHINE_CONF", &machine)
+        .env(ROLE, format!("yield:{}", mark.display()))
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The build is running once its runner wrote the mark (bounded: a test never hangs).
+    for _ in 0..500 {
+        if mark.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(mark.exists(), "the build never started");
+    // All the room but 1 GB: it fits only once the build (ceiling 1.5 GB at least) gave way.
+    let ask = Command::new(&me).args(["--exact", "eater", "--quiet", "--nocapture"]).env(ROLE, "ask:1000").env("ADMIT_LEDGER", &ledger).env("ADMIT_MACHINE_CONF", &machine).output().unwrap();
+    assert_eq!(ask.status.code(), Some(0), "the important job: {}", said(&ask));
+    let o = build.wait_with_output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert!(said(&o).contains("GAVE WAY: ai answer matters more"), "{}", said(&o));
+    let _ = std::fs::remove_file(forge_os::need_file(project(&lock)));
     let _ = std::fs::remove_dir_all(&d);
 }
 
