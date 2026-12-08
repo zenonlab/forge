@@ -418,7 +418,10 @@ const GUARD_RELEASE: &[u8] = b"released\n";
 /// ⚠️ LOWEST priority, always: the human's programs (a game, a browser) get the processor first, the builds take
 /// what is left (operator, 06/12/2026). Unix: `nice -n 19` (POSIX utility, inherited by every descendant);
 /// Windows: BELOW_NORMAL_PRIORITY_CLASS (inherited by children). A build is never slower when nobody else runs.
-pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority: u8, wait: bool, program: &str, args: &[String], dir: &Path, env: &[(&str, String)]) -> Result<(Child, TreeGuard), String> {
+/// `wsl_unit` (Windows): `<distro>/<unit>` the build's memory lives in (forge_decide::wsl_scope), read by the door
+/// at each decision; `None` = counted whole.
+#[allow(clippy::too_many_arguments)]
+pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority: u8, wait: bool, program: &str, args: &[String], dir: &Path, env: &[(&str, String)], wsl_unit: Option<&str>) -> Result<(Child, TreeGuard), String> {
     let refused = |e: admit::Error| match e {
         admit::Error::Refused(r) => format!("{DOOR_REFUSED}: {r}"),
         e => format!("REFUSED: cannot start {program} in {} through the memory door ({e})", dir.display()),
@@ -439,6 +442,8 @@ pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority:
         let mut guard = g.spawn().map_err(|e| format!("REFUSED: cannot start the guard of the build ({e})"))?;
         let mut tree = TreeGuard { tree: guard.id(), guard: Some((guard.stdin.take(), guard)), hold: None };
         let group = tree.tree as i32;
+        // A WSL unit only means something to a door started from Windows (admit refuses it elsewhere).
+        let _ = wsl_unit;
         let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait, windows_creation_flags: 0, beside_mb, priority, yields: true, wsl_unit: None };
         let started = admit::run(&req, "nice", |c| {
             c.args(["-n", "19", program]).args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v))).process_group(group);
@@ -461,7 +466,7 @@ pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority:
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
         // The door's job is nested in forge's own (Windows 8+): forge's death still ends the tree.
-        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait, windows_creation_flags: CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS, beside_mb, priority, yields: true, wsl_unit: None };
+        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait, windows_creation_flags: CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS, beside_mb, priority, yields: true, wsl_unit };
         let job = admit::run(&req, program, |c| {
             c.args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v)));
         })
@@ -529,9 +534,11 @@ pub fn guard_main() -> i32 {
     }
 }
 
-/// The variables `hand_down` carries as a path (WSLENV `/p`).
 /// File where a runner reports what forge cannot measure itself (`forge_decide::parse_report`).
 pub const REPORT_VAR: &str = "FORGE_REPORT";
+/// The systemd scope a WSL runner MUST run its build in (forge_decide::wsl_scope): the memory door reads it.
+pub const WSL_SCOPE_VAR: &str = "FORGE_WSL_SCOPE";
+/// The variables `hand_down` carries as a path (WSLENV `/p`).
 pub const PATH_VARS: &[&str] = &[REPORT_VAR];
 
 /// Environment handing each `var=value` to the child and, on Windows, ACROSS WSL: WSLENV lists the variables

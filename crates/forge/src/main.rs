@@ -390,6 +390,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         Some(r) => (r[0].as_str(), r[1..].iter().chain(cargo_args).cloned().collect()),
         None => ("cargo", cargo_args.to_vec()),
     };
+    // A WSL runner's build lives in a scope the door reads (forge_decide::wsl_scope): counted once, never twice.
+    let wsl = if cfg!(windows) { s.runner.as_deref().and_then(|r| forge_decide::wsl_scope(r, std::process::id())) } else { None };
+    let wsl_unit = wsl.as_ref().map(|(d, u)| format!("{d}/{u}.scope"));
     let budget = Duration::from_secs(s.budget_s);
     let first = Instant::now();
     // One TURN per admission: a build that gives way under memory pressure starts again once admitted
@@ -405,11 +408,15 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // Both in ONE hand_down: WSLENV must name both (see hand_down).
         // The runner's report (forge_decide::Report) starts absent each turn: a stale one never measures.
         let _ = std::fs::remove_file(&report);
-        env.extend(forge_os::hand_down(&[
+        let mut down = vec![
             ("CARGO_BUILD_JOBS", adm.jobs.to_string()),
             (LOCK_HELD, adm.place.name.clone()),
             (forge_os::REPORT_VAR, report.to_string_lossy().into_owned()),
-        ]));
+        ];
+        if let Some((_, unit)) = &wsl {
+            down.push((forge_os::WSL_SCOPE_VAR, unit.clone()));
+        }
+        env.extend(forge_os::hand_down(&down));
         if !adm.alone || adm.jobs < u32::try_from(forge_os::places()).unwrap_or(u32::MAX) {
             say(&format!("{} job(s), beside {} build(s)", adm.jobs, forge_os::running(&s.lock, Some(adm.place.index)).len()));
         }
@@ -422,7 +429,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // ⚠️ The door is asked WITHOUT waiting first: forge's arithmetic and the door's may disagree (the door
         // also counts a WSL VM inside vmmemWSL), and a silent wait there held the place for 18 min behind an
         // idle bench VM (2026-12-07). Refused ⇒ SAID, make-room run while the door still refuses, then wait.
-        let asked = forge_os::start(&job, adm.ceiling, beside, s.priority, false, program, &args, &work, &env);
+        let asked = forge_os::start(&job, adm.ceiling, beside, s.priority, false, program, &args, &work, &env, wsl_unit.as_deref());
         let started = match asked {
             Err(e) if e.starts_with(forge_os::DOOR_REFUSED) => {
                 let l = forge_decide::door_refused(&e, !s.make_room.is_empty());
@@ -471,7 +478,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                         continue;
                     }
                 }
-                forge_os::start(&job, adm.ceiling, beside, s.priority, true, program, &args, &work, &env)
+                forge_os::start(&job, adm.ceiling, beside, s.priority, true, program, &args, &work, &env, wsl_unit.as_deref())
             }
             r => r,
         };

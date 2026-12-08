@@ -132,6 +132,24 @@ impl Need {
     }
 }
 
+/// The WSL scope a build started through `wsl -d <distro> ...` runs in: `(distro, unit)`, the unit named after
+/// this forge (`forge-<pid>.scope`, unique while it lives). The runner names its systemd scope by
+/// `FORGE_WSL_SCOPE`, and the memory door reads that scope's own memory (admit `wsl_unit`) instead of counting the
+/// whole ceiling as « may still take » while the same pages already sit in the WSL pool: counted TWICE, a VM or a
+/// second build beside it was refused for memory nobody held (08/12/2026).
+/// `None` for any runner that is not `wsl`/`wsl.exe` with a plain `-d <distro>` (letters, digits, `. _ -`):
+/// the build is then counted whole, the safe direction.
+pub fn wsl_scope(runner: &[String], pid: u32) -> Option<(String, String)> {
+    let first = runner.first()?.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    if first != "wsl" && first != "wsl.exe" {
+        return None;
+    }
+    let at = runner.iter().take_while(|w| *w != "--").position(|w| w == "-d" || w == "--distribution")?;
+    let distro = runner.get(at + 1)?;
+    let plain = !distro.is_empty() && distro != "." && distro != ".." && distro.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    plain.then(|| (distro.clone(), format!("forge-{pid}")))
+}
+
 /// The need as the NEXT build can really use it: its in-ceiling RAM disk can never grow by more than the room
 /// that disk had left after the last successful build (`free_mb`, reported by the runner: a tmpfs is capped by its
 /// own size, so pages beyond it cannot exist). The cut comes off the whole too, never below one job and the disk.
@@ -462,6 +480,19 @@ mod ceiling_tests {
         assert_eq!(measured_need(Some(first), small), Need { per_job_mb: 800, whole_mb: 5_000, inside_mb: 2_600 });
         // A build without a report never lowers a known per-job need.
         assert_eq!(measured_need(Some(old), Need { per_job_mb: 10, whole_mb: 10, inside_mb: 0 }).per_job_mb, 2_531);
+    }
+
+    /// A WSL runner's build is read in ITS scope; anything else is counted whole.
+    #[test]
+    fn a_wsl_runner_names_its_scope_and_nothing_else_does() {
+        let w = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(wsl_scope(&w("wsl -d archlinux -u root -- sh outils/compiler.sh"), 42), Some(("archlinux".into(), "forge-42".into())));
+        assert_eq!(wsl_scope(&w("bin\\wsl.exe --distribution Ubuntu-24.04 -- sh x"), 7), Some(("Ubuntu-24.04".into(), "forge-7".into())));
+        assert_eq!(wsl_scope(&w("sh outils/compiler.sh"), 1), None, "a native runner");
+        assert_eq!(wsl_scope(&w("wsl -- sh x -d arch"), 1), None, "a -d after -- belongs to the command");
+        assert_eq!(wsl_scope(&w("wsl -d"), 1), None);
+        assert_eq!(wsl_scope(&w("wsl -d a;b -- sh"), 1), None, "never a name the ledger could not hold");
+        assert_eq!(wsl_scope(&[], 1), None);
     }
 
     /// A full RAM disk cannot grow by its learned growth again: the next build asks only the room it has left.
