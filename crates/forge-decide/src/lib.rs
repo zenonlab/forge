@@ -229,6 +229,20 @@ pub fn beside_mb(ram_target: bool, measured_disk_mb: Option<u64>) -> u64 {
     measured_disk_mb.map_or(UNMEASURED_DISK_MB, |d| d.saturating_mul(2).max(CEILING_FLOOR_MB))
 }
 
+/// The jobs to ask for when the door still refuses after make-room: half, `None` at one job (then the build waits
+/// at the door: a lone one-job build is the least it can be).
+pub fn fewer_jobs(jobs: u32) -> Option<u32> {
+    (jobs > 1).then_some(jobs / 2)
+}
+
+/// The line a build says when the memory door refused what forge's own arithmetic admitted. ⚠️ NEVER silent:
+/// the wait that follows held a place for 18 min with no line (2026-12-07). It names the door's reason and what
+/// forge does next (make-room first when the project declares one), and that the place stays held meanwhile.
+pub fn door_refused(refusal: &str, make_room: bool) -> String {
+    let next = if make_room { "make-room, then waiting" } else { "no make-room declared: waiting" };
+    format!("{refusal} — {next} at the door (this build's place stays held)")
+}
+
 /// "full avg10" of `/proc/pressure/memory` (kernel Documentation/accounting/psi.rst: lines `some ...` and
 /// `full avg10=X avg60=Y avg300=Z total=N`). `None` when absent or unreadable.
 pub fn psi_full_avg10(text: &str) -> Option<f64> {
@@ -336,6 +350,17 @@ mod ceiling_tests {
 
 #[cfg(test)]
 mod tests {
+    /// A door refusal is said with its reason and the next step, never a silent wait (07/12/2026: 18 min).
+    #[test]
+    fn a_door_refusal_is_said_with_what_comes_next() {
+        let r = "REFUSED by the memory door: bench VM holds 2600 MB";
+        let l = super::door_refused(r, true);
+        assert!(l.starts_with(r) && l.contains("make-room, then waiting") && l.contains("place stays held"), "{l}");
+        assert!(super::door_refused(r, false).contains("no make-room declared"));
+        // Still refused: half the jobs, down to one, then the door's wait.
+        assert_eq!((super::fewer_jobs(12), super::fewer_jobs(3), super::fewer_jobs(2), super::fewer_jobs(1)), (Some(6), Some(1), Some(1), None));
+    }
+
     /// The door's promises to a VM shrink the jobs to what the door will grant, never a wait (07/12/2026 numbers).
     #[test]
     fn room_counts_what_the_door_promised_beside_builds() {

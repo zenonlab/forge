@@ -221,9 +221,15 @@ fn evict_until_clear(s: &Settings, target: &Path) -> Vec<String> {
 /// `make-room` commands in order, measuring after each: (any ran, floors clear at the end).
 fn make_room(s: &Settings, work: &Path, target: &Path) -> (bool, bool) {
     let f = floors(s);
+    let ran = make_room_while(s, work, &|| forge_decide::crossed(forge_os::reading(target), f).is_some());
+    (ran, forge_decide::crossed(forge_os::reading(target), f).is_none())
+}
+
+/// `make-room` commands in order while `short()` still holds, measured before each: any ran.
+fn make_room_while(s: &Settings, work: &Path, short: &dyn Fn() -> bool) -> bool {
     let mut ran = false;
     for cmd in &s.make_room {
-        if forge_decide::crossed(forge_os::reading(target), f).is_none() {
+        if !short() {
             break;
         }
         ran = true;
@@ -234,7 +240,7 @@ fn make_room(s: &Settings, work: &Path, target: &Path) -> (bool, bool) {
         say(&m);
         journal(s, &m);
     }
-    (ran, forge_decide::crossed(forge_os::reading(target), f).is_none())
+    ran
 }
 
 fn cache_fingerprint(work: &Path) -> String {
@@ -403,7 +409,42 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // What the build will write to a RAM-disk target is memory too (the disk driver's): held beside.
         let beside = forge_decide::beside_mb(s.ram_target, forge_os::read_disk_need(&s.name));
         let disk_before = forge_os::reading(&target).disk_mb;
-        let (mut child, mut guard) = match forge_os::start(&format!("{}{}", forge_os::BUILD_JOB, s.name), adm.ceiling, beside, s.priority, program, &args, &work, &env) {
+        let job = format!("{}{}", forge_os::BUILD_JOB, s.name);
+        // ⚠️ The door is asked WITHOUT waiting first: forge's arithmetic and the door's may disagree (the door
+        // also counts a WSL VM inside vmmemWSL), and a silent wait there held the place for 18 min behind an
+        // idle bench VM (2026-12-07). Refused ⇒ SAID, make-room run while the door still refuses, then wait.
+        let asked = forge_os::start(&job, adm.ceiling, beside, s.priority, false, program, &args, &work, &env);
+        let started = match asked {
+            Err(e) if e.starts_with(forge_os::DOOR_REFUSED) => {
+                let l = forge_decide::door_refused(&e, !s.make_room.is_empty());
+                say(&l);
+                journal(s, &l);
+                // The door grants anything between min and max: MIN is what must fit.
+                let fits = |a: &Admitted| forge_os::door_fits(a.ceiling.0.saturating_add(beside));
+                make_room_while(s, &work, &|| !fits(&adm));
+                // ⚠️ Still refused with nothing to wait for: fewer jobs, a smaller reservation, NEVER an endless wait
+                // (07/12/2026: 12 jobs, 6956 MB, the door could grant 6906; the test run waited until the bench cut it).
+                if !fits(&adm) {
+                    if let Some(fewer) = forge_decide::fewer_jobs(adm.jobs) {
+                        let l = format!("still refused by the door: {fewer} job(s) instead of {}", adm.jobs);
+                        say(&l);
+                        journal(s, &l);
+                        drop(adm);
+                        adm = match admission(&s.lock, Some(&s.name), s.floor_ram_mb, &target, fewer) {
+                            Ok(a) => a,
+                            Err(e) => {
+                                say(&e);
+                                return REFUSED;
+                            }
+                        };
+                        continue;
+                    }
+                }
+                forge_os::start(&job, adm.ceiling, beside, s.priority, true, program, &args, &work, &env)
+            }
+            r => r,
+        };
+        let (mut child, mut guard) = match started {
             Ok(c) => {
                 BUILDING.store(true, std::sync::atomic::Ordering::SeqCst);
                 c

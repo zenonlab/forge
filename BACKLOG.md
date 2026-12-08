@@ -60,6 +60,15 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       in WSL (publication runs from Windows, so nothing uses the gap today).
 
 ## 0. Arbiter, still open (06/12)
+- [ ] A build with NOTHING to do still asks the memory door for its whole measured need (07/12 20:34 and 20:50: arch-config bench programme step, `build --bin coquille` already up to date from the rust step, asked 3 043 MB next to the bench VM, waited, cut at 120 s twice). Ask the door only for what cargo will really build: first `cargo build --message-format=json` freshness (or `-Z unstable-options --build-plan` if stable later), a fresh unit set = run without a reservation. Test: an up-to-date build passes with the door full.
+- [ ] A build waits SILENTLY at the memory door while HOLDING its forge place (07/12 16:22: `forge --conf arch-config/forge.conf
+      build` printed « 9 job(s), beside 0 build(s) », then `admit::run(wait: true)` in `forge_os::start` waited behind
+      the bench VM (priority 0, 2 600 MB) for 8 min with NO child process, 4 833 MB reserved: the bench's programme step
+      waited for room and was cut at 120 s, an assay build waited too; same symptom as arch-config a-faire « no output
+      for 600 s »). PART DONE 07/12 (18 min seen again): the door is asked without waiting first; refused ⇒ said
+      (forge_decide::door_refused), make-room run while the door still refuses (stops an idle bench VM), then the wait.
+      Left: waiting at the door releases the forge place, and the budget counts that wait; proven by a test where a
+      door holder makes a second forge build wait without blocking a third.
 - [ ] The memory door wakes a waiter only when a HOLDER ends (07/12 15:40: `forge test` waiting for 2 685 + 512 MB
       while the door had 3 358 MB, the bench VM its only holder, idle for 10 min). Done = a waiter re-decides when
       memory comes back by other means (Windows memory resource notification, Linux PSI trigger, never a timer),

@@ -208,7 +208,7 @@ fn eater() {
         use forge_os::admit;
         let left = admit::memory_left_mb().expect("memory left readable");
         let want = left - spare.parse::<u64>().unwrap();
-        let req = admit::Request { name: "ai answer", max_mb: want, min_mb: None, wait: true, windows_creation_flags: 0, beside_mb: 0, priority: 2, yields: false };
+        let req = admit::Request { name: "ai answer", max_mb: want, min_mb: None, wait: true, windows_creation_flags: 0, beside_mb: 0, priority: 2, yields: false, wsl_unit: None };
         let me = std::env::current_exe().unwrap();
         match admit::run(&req, &me, |c| {
             c.args(["--exact", "eater", "--quiet"]).env(ROLE, "");

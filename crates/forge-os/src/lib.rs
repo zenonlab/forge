@@ -368,6 +368,14 @@ pub fn on_caller_end(then: fn()) {
 /// The name every build carries in the memory door's ledger: `forge <project>`.
 pub const BUILD_JOB: &str = "forge ";
 
+/// The start of every refusal `start` makes when the memory door said no (the caller tells it from the rest).
+pub const DOOR_REFUSED: &str = "REFUSED by the memory door";
+
+/// Would the door admit a job of `mb` now? An answer, never a promise (`admit::check` takes no lock).
+pub fn door_fits(mb: u64) -> bool {
+    admit::check(mb).is_ok()
+}
+
 /// What the memory door promised to jobs that are NOT builds (a bench VM, local AI) and they may still take (MB).
 /// ⚠️ Builds are excluded: the arbiter counts them itself (still_reserved). A door it cannot read counts 0 here,
 /// and the door itself then refuses by name: never a guess made twice.
@@ -391,9 +399,9 @@ const GUARD_RELEASE: &[u8] = b"released\n";
 /// ⚠️ LOWEST priority, always: the human's programs (a game, a browser) get the processor first, the builds take
 /// what is left (operator, 06/12/2026). Unix: `nice -n 19` (POSIX utility, inherited by every descendant);
 /// Windows: BELOW_NORMAL_PRIORITY_CLASS (inherited by children). A build is never slower when nobody else runs.
-pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority: u8, program: &str, args: &[String], dir: &Path, env: &[(&str, String)]) -> Result<(Child, TreeGuard), String> {
+pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority: u8, wait: bool, program: &str, args: &[String], dir: &Path, env: &[(&str, String)]) -> Result<(Child, TreeGuard), String> {
     let refused = |e: admit::Error| match e {
-        admit::Error::Refused(r) => format!("REFUSED by the memory door: {r}"),
+        admit::Error::Refused(r) => format!("{DOOR_REFUSED}: {r}"),
         e => format!("REFUSED: cannot start {program} in {} through the memory door ({e})", dir.display()),
     };
     // ⚠️ Linux: the build is the kernel's FIRST victim on true memory exhaustion (oom_score_adj 1000, man 5 proc;
@@ -412,7 +420,7 @@ pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority:
         let mut guard = g.spawn().map_err(|e| format!("REFUSED: cannot start the guard of the build ({e})"))?;
         let mut tree = TreeGuard { tree: guard.id(), guard: Some((guard.stdin.take(), guard)), hold: None };
         let group = tree.tree as i32;
-        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait: true, windows_creation_flags: 0, beside_mb, priority, yields: true };
+        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait, windows_creation_flags: 0, beside_mb, priority, yields: true, wsl_unit: None };
         let started = admit::run(&req, "nice", |c| {
             c.args(["-n", "19", program]).args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v))).process_group(group);
         });
@@ -434,7 +442,7 @@ pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority:
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
         // The door's job is nested in forge's own (Windows 8+): forge's death still ends the tree.
-        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait: true, windows_creation_flags: CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS, beside_mb, priority, yields: true };
+        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait, windows_creation_flags: CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS, beside_mb, priority, yields: true, wsl_unit: None };
         let job = admit::run(&req, program, |c| {
             c.args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v)));
         })
