@@ -423,7 +423,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // ⚠️ The build's tree dies with forge, however forge dies (forge_os::TreeGuard): `guard` is released on
         // every path where forge itself ends the build, NEVER dropped silently.
         // What the build will write to a RAM-disk target is memory too (the disk driver's): held beside.
-        let beside = forge_decide::beside_mb(s.ram_target, forge_os::read_disk_need(&s.name));
+        // A runner that reported its own RAM disk builds THERE: no phantom floor beside it (forge_decide::beside_mb).
+        let in_ceiling_disk = forge_os::read_need(&s.name).is_some_and(|n| n.inside_mb > 0) || forge_os::read_disk_free(&s.name).is_some();
+        let beside = forge_decide::beside_mb(s.ram_target, forge_os::read_disk_need(&s.name), in_ceiling_disk);
         let disk_before = forge_os::reading(&target).disk_mb;
         let job = format!("{}{}", forge_os::BUILD_JOB, s.name);
         // ⚠️ The door is asked WITHOUT waiting first: forge's arithmetic and the door's may disagree (the door
@@ -614,7 +616,10 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             // The runner's own word counts too (`ceiling-exit`): a WSL build is killed in its scope, out of sight.
             Ok(code) if code != 0 && (hit || s.ceiling_exit == Some(code)) => {
                 let at = guard.ceiling_mb().unwrap_or(adm.ceiling.1);
-                let grown = forge_decide::grown_need(forge_os::read_need(&s.name), at, adm.jobs);
+                // What its RAM disk took when it was stopped (the runner reports it on its ceiling-exit too): that
+                // part grows the disk, never the jobs (forge_decide::grown_need).
+                let disk_at_hit = std::fs::read_to_string(&report).ok().and_then(|t| forge_decide::parse_report(&t).ok()).and_then(|r| r.ram_disk_mb);
+                let grown = forge_decide::grown_need(forge_os::read_need(&s.name), at, adm.jobs, disk_at_hit);
                 forge_os::write_need(&s.name, grown);
                 let m = format!("OVER ITS MEMORY CEILING: cargo failed at the {at} MB the door gave it; its need is now {} MB, it starts again", grown.whole_mb);
                 say(&m);

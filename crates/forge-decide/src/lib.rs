@@ -229,11 +229,17 @@ pub const CEILING_FLOOR_MB: u64 = 512;
 /// to TWICE the measured whole (a build may grow past its last measure: a new dependency, a bigger crate).
 /// Never measured: at least one job's assumed cost, up to all the room (its first build is its measure).
 /// ⚠️ NEVER a ceiling equal to the measure alone: a build 1 MB bigger than last time would fail every time.
+/// 🛑 The in-ceiling RAM disk (`inside_mb`) is in the MAX only, never in the MIN: it is a GUESS of what this build
+/// will write (the biggest growth ever, a test run right after its build writes nearly nothing), and the kernel
+/// holds the build under whatever the door gives, so a guess too low costs a turn (killed AT the ceiling, need
+/// grown by what the disk took: `grown_need`), never the machine. In the min it refused, three benches in a row,
+/// a `cargo test` asking 2 543 MB of disk it never wrote (09/12/2026).
 pub fn ceiling(need: Option<Need>, reserved_mb: u64, room_mb: u64) -> (u64, u64) {
     match need {
         Some(n) => {
-            let min = reserved_mb.max(n.per_job_mb.saturating_add(n.inside_mb)).max(CEILING_FLOOR_MB);
-            (min, n.whole_mb.saturating_mul(2).max(min))
+            let jobs = reserved_mb.saturating_sub(n.inside_mb).max(n.per_job_mb);
+            let min = jobs.max(CEILING_FLOOR_MB);
+            (min, n.whole_mb.saturating_mul(2).max(min.saturating_add(n.inside_mb)))
         }
         None => (UNMEASURED_JOB_MB.max(CEILING_FLOOR_MB), room_mb.max(UNMEASURED_JOB_MB)),
     }
@@ -246,10 +252,18 @@ pub fn ceiling(need: Option<Need>, reserved_mb: u64, room_mb: u64) -> (u64, u64)
 /// in the next, too small, ceiling, and the build fails at it again and again (07/12/2026: assay, 34 MB a job
 /// recorded, 12 jobs failed at 512, 702, 692 then 644 MB).
 /// The in-ceiling RAM disk is kept and left out of the jobs' share (it does not grow with the jobs).
-pub fn grown_need(known: Option<Need>, ceiling_mb: u64, jobs: u32) -> Need {
+/// 🛑 `disk_at_hit_mb` = what the runner's RAM disk had grown by when the kernel stopped it (its report on the
+/// ceiling-exit code): that part of the ceiling went to the DISK, so it grows the disk (twice it), never the jobs'
+/// share. Without it a disk-heavy build killed at a small ceiling would inflate the per-job need forever (never
+/// lowered), and every later build would run on fewer jobs.
+pub fn grown_need(known: Option<Need>, ceiling_mb: u64, jobs: u32, disk_at_hit_mb: Option<u64>) -> Need {
     let whole = ceiling_mb.saturating_mul(2).max(known.map_or(0, |n| n.whole_mb));
-    let inside = known.map_or(0, |n| n.inside_mb);
-    let share = ceiling_mb.saturating_mul(2).saturating_sub(inside) / u64::from(jobs.max(1));
+    let known_inside = known.map_or(0, |n| n.inside_mb);
+    let (inside, jobs_part) = match disk_at_hit_mb {
+        Some(d) => (known_inside.max(d.saturating_mul(2)), ceiling_mb.saturating_sub(d).saturating_mul(2)),
+        None => (known_inside, ceiling_mb.saturating_mul(2).saturating_sub(known_inside)),
+    };
+    let share = jobs_part / u64::from(jobs.max(1));
     Need { per_job_mb: known.map_or(UNMEASURED_JOB_MB, |n| n.per_job_mb).max(share).min(whole), whole_mb: whole, inside_mb: inside }
 }
 
@@ -320,11 +334,19 @@ pub const UNMEASURED_DISK_MB: u64 = 2048;
 /// The memory the door holds BESIDE a build's ceiling: what it may write to its RAM-disk target (that memory
 /// belongs to the disk's driver, never to the job). Twice the biggest growth measured, as for the ceiling.
 /// 0 when the target is not a RAM disk.
-pub fn beside_mb(ram_target: bool, measured_disk_mb: Option<u64>) -> u64 {
+/// 🛑 `in_ceiling_disk` = the runner reported its own RAM disk (a WSL tmpfs, counted INSIDE the ceiling): the build
+/// target then lives THERE, the machine's RAM disk only sees what was really measured on it (twice it), never the
+/// 512 MB floor (09/12/2026: 512 MB held beside every coquille build for 7 MB ever written to R:). Derived, never
+/// a project key: a project cannot forget it.
+pub fn beside_mb(ram_target: bool, measured_disk_mb: Option<u64>, in_ceiling_disk: bool) -> u64 {
     if !ram_target {
         return 0;
     }
-    measured_disk_mb.map_or(UNMEASURED_DISK_MB, |d| d.saturating_mul(2).max(CEILING_FLOOR_MB))
+    match measured_disk_mb {
+        Some(d) if in_ceiling_disk => d.saturating_mul(2),
+        Some(d) => d.saturating_mul(2).max(CEILING_FLOOR_MB),
+        None => UNMEASURED_DISK_MB,
+    }
 }
 
 /// Ask the arbiter again after the door refused and make-room ran? Only when make-room is declared (it may have
@@ -419,10 +441,13 @@ mod ceiling_tests {
 
     #[test]
     fn a_ram_disk_target_is_held_beside_the_ceiling() {
-        assert_eq!(beside_mb(false, Some(4_000)), 0);
-        assert_eq!(beside_mb(true, None), UNMEASURED_DISK_MB);
-        assert_eq!(beside_mb(true, Some(1_500)), 3_000);
-        assert_eq!(beside_mb(true, Some(10)), CEILING_FLOOR_MB);
+        assert_eq!(beside_mb(false, Some(4_000), false), 0);
+        assert_eq!(beside_mb(true, None, false), UNMEASURED_DISK_MB);
+        assert_eq!(beside_mb(true, Some(1_500), false), 3_000);
+        assert_eq!(beside_mb(true, Some(10), false), CEILING_FLOOR_MB);
+        // The build's disk is in its own ceiling (a WSL tmpfs): R: holds only what it measured, no phantom floor.
+        assert_eq!(beside_mb(true, Some(7), true), 14);
+        assert_eq!(beside_mb(true, None, true), UNMEASURED_DISK_MB, "never measured: prudent");
     }
 
     #[test]
@@ -443,21 +468,21 @@ mod ceiling_tests {
         assert_eq!(ceiling(Some(Need { per_job_mb: 1, whole_mb: 1, inside_mb: 0 }), 1, 9_000), (CEILING_FLOOR_MB, CEILING_FLOOR_MB));
         assert_eq!(ceiling(None, 9_000, 9_000), (UNMEASURED_JOB_MB, 9_000));
         assert_eq!(ceiling(None, 0, 0), (UNMEASURED_JOB_MB, UNMEASURED_JOB_MB));
-        assert_eq!(grown_need(Some(n), 3_000, 12), Need { per_job_mb: 500, whole_mb: 6_000, inside_mb: 0 });
-        assert_eq!(grown_need(None, 2_000, 12), Need { per_job_mb: UNMEASURED_JOB_MB, whole_mb: 4_000, inside_mb: 0 });
+        assert_eq!(grown_need(Some(n), 3_000, 12, None), Need { per_job_mb: 500, whole_mb: 6_000, inside_mb: 0 });
+        assert_eq!(grown_need(None, 2_000, 12, None), Need { per_job_mb: UNMEASURED_JOB_MB, whole_mb: 4_000, inside_mb: 0 });
         // The next turn's ceiling is above the one it hit.
-        let (_, max) = ceiling(Some(grown_need(Some(n), 3_000, 12)), 1_000, 99_000);
+        let (_, max) = ceiling(Some(grown_need(Some(n), 3_000, 12, None)), 1_000, 99_000);
         assert!(max > 3_000);
         // 07/12: a per-job need measured too low (34 MB) grows with the hit, so the next turn buys fewer jobs.
         let low = Need { per_job_mb: 34, whole_mb: 1_404, inside_mb: 0 };
-        let g = grown_need(Some(low), 702, 12);
+        let g = grown_need(Some(low), 702, 12, None);
         assert_eq!(g, Need { per_job_mb: 117, whole_mb: 1_404, inside_mb: 0 });
-        assert_eq!(grown_need(Some(low), 702, 1).per_job_mb, 1_404, "one job alone failed: it needs twice the ceiling");
+        assert_eq!(grown_need(Some(low), 702, 1, None).per_job_mb, 1_404, "one job alone failed: it needs twice the ceiling");
         assert!(matches!(admit(702, 1, Some(g), 12), Admit::Start { jobs } if jobs < 12), "fewer jobs in the same room");
     }
 
     /// 08/12/2026: the coquille's 2.6 GB of tmpfs, counted in each job, bought ONE job (2 min 50 s). The
-    /// in-ceiling RAM disk is paid once per build: reserved, in the ceiling's floor, out of the jobs' share.
+    /// in-ceiling RAM disk is paid once per build, out of the jobs' share, and only in the ceiling's top.
     #[test]
     fn an_in_ceiling_ram_disk_is_paid_once_never_per_job() {
         let n = Need { per_job_mb: 800, whole_mb: 9_241, inside_mb: 2_600 };
@@ -468,9 +493,12 @@ mod ceiling_tests {
         // 5 085 MB of room: the disk first, then 3 jobs of 800 (counted per job it would have been 1).
         assert_eq!(admit(5_085, 0, Some(n), 12), Admit::Start { jobs: 3 });
         assert_eq!(admit(5_085, 0, Some(Need { inside_mb: 0, ..n }), 12), Admit::Start { jobs: 6 });
-        assert_eq!(ceiling(Some(n), 0, 9_000).0, 3_400, "the ceiling's floor holds one job AND the disk");
+        assert_eq!(ceiling(Some(n), n.reserve(1), 9_000), (800, 18_482), "the floor holds the jobs only, the disk is in the max");
+        assert_eq!(ceiling(Some(n), n.reserve(3), 9_000).0, 2_400, "three jobs, never the disk");
         // A hit grows the jobs' share without the disk, and keeps the disk.
-        assert_eq!(grown_need(Some(n), 5_000, 3), Need { per_job_mb: 2_466, whole_mb: 10_000, inside_mb: 2_600 });
+        assert_eq!(grown_need(Some(n), 5_000, 3, None), Need { per_job_mb: 2_466, whole_mb: 10_000, inside_mb: 2_600 });
+        // A hit where the disk took 3 000 of the 5 000: the disk grows (twice it), the jobs only by their part.
+        assert_eq!(grown_need(Some(n), 5_000, 3, Some(3_000)), Need { per_job_mb: 1_333, whole_mb: 10_000, inside_mb: 6_000 });
         // The first build that reports its disk replaces a per-job need measured with the disk inside it.
         let old = Need { per_job_mb: 2_531, whole_mb: 9_241, inside_mb: 0 };
         let first = Need { per_job_mb: 800, whole_mb: 5_000, inside_mb: 2_600 };
@@ -480,6 +508,20 @@ mod ceiling_tests {
         assert_eq!(measured_need(Some(first), small), Need { per_job_mb: 800, whole_mb: 5_000, inside_mb: 2_600 });
         // A build without a report never lowers a known per-job need.
         assert_eq!(measured_need(Some(old), Need { per_job_mb: 10, whole_mb: 10, inside_mb: 0 }).per_job_mb, 2_531);
+    }
+
+    /// 09/12/2026, measured: a one-job `cargo test` of the coquille (need 725 / 9 241 / 2 644, zone 2 543 MB
+    /// free) asked the door 725 + 2 543 + a 512 MB RAM-disk floor = 3 780 MB, refused with a browser and an
+    /// editor open. Its disk lives inside its own kernel ceiling: the door is asked the jobs alone.
+    #[test]
+    fn a_disk_inside_the_ceiling_is_never_asked_up_front() {
+        let n = bounded_by_disk(Need { per_job_mb: 725, whole_mb: 9_241, inside_mb: 2_644 }, Some(2_543));
+        let (min, max) = ceiling(Some(n), n.reserve(1), 0);
+        assert_eq!(min, 725, "one job, never the disk");
+        assert!(max >= min + n.inside_mb, "the top still leaves the disk its room");
+        assert_eq!(beside_mb(true, Some(7), true), 14, "no RAM-disk floor beside a disk that is not there");
+        assert_eq!(beside_mb(true, Some(7), false), 512, "a real RAM-disk target keeps its floor");
+        assert_eq!(min + beside_mb(true, Some(7), true), 739, "the ask that fits beside a browser and an editor");
     }
 
     /// A WSL runner's build is read in ITS scope; anything else is counted whole.

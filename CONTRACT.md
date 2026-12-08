@@ -59,9 +59,11 @@ changing its clause in the same commit.
   start. A runner that measures what forge cannot see (a WSL rustc, a tmpfs target) writes one `key MB` a line:
   `process-peak-mb` (its biggest process = one job's cost) and `ram-disk-mb` (what the build wrote to a RAM disk
   counted inside its own ceiling). After a successful build the report IS the measure: never `took / jobs`,
-  which holds that disk (a 12-core machine built on one job). The disk is reserved ONCE per build, in the
-  ceiling's floor and before the jobs share the room; the first report replaces a per-job need measured
-  without one. `ram-disk-free-mb` = the room that disk has left once the build is over (its size cap minus what
+  which holds that disk (a 12-core machine built on one job). The disk is NEVER asked up front: the ceiling's
+  floor is the jobs alone, its top leaves room for the disk, and the kernel ceiling bounds the build (under-asking
+  is safe, over-asking refused builds that fit). The runner also reports on its `ceiling-exit` code: a build killed
+  AT its ceiling grows the disk part by what the disk took there (twice), the jobs by what was left, never the
+  disk counted as jobs. The first report replaces a per-job need measured without one. `ram-disk-free-mb` = the room that disk has left once the build is over (its size cap minus what
   it holds), kept as the LATEST value: every admission asks at most that room for the disk (`bounded_by_disk`),
   the stored need never lowered by it. An unknown key or a non-number refuses the whole report, said, measured
   without it. Tests:
@@ -95,11 +97,13 @@ changing its clause in the same commit.
   forge's kernel ceiling cannot see, e.g. a WSL scope). A successful build never lowers the whole need
   (`forge_decide::measured_need`). On a RAM-disk target (`ram-target yes`) the door also holds what the build
   writes there (admit `beside_mb` = `forge_decide::beside_mb`, from the growth of free space measured by each
-  successful build, never lowered, 0 included). The build carries the machine's `priority` (admit rank, always
+  successful build, never lowered, 0 included; a build whose disk lives inside its own ceiling is never held a
+  RAM-disk floor beside it: twice what it measured, 0 included). The build carries the machine's `priority` (admit rank, always
   yielding): a more important job waiting at the door makes it give way within a watch turn, and it starts again
   once that job is done. Under Windows a runner `wsl -d <distro> ...` is told `FORGE_WSL_SCOPE=forge-<pid>`, the
   systemd scope it MUST run its build in, and the door reads that scope's memory (admit `wsl_unit`) instead of
   counting the whole ceiling while the same pages sit in the WSL pool; any other runner is counted whole.
+  A runner `wsl` / `wsl.exe` that names no scope is refused by the door itself (admit `wsl_job_unnamed`).
   Tests: `forge-decide::a_wsl_runner_names_its_scope_and_nothing_else_does`,
   `door::a_build_gives_way_to_a_more_important_job_and_starts_again_after_it`, `door::a_ram_disk_growth_is_measured_from_zero_and_never_lowered`, `door::the_memory_door_refuses_a_build_the_machine_cannot_hold`,
   `door::a_build_that_hits_its_memory_ceiling_grows_its_need_and_starts_again`,
