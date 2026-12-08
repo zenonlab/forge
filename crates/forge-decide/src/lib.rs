@@ -289,10 +289,14 @@ pub fn beside_mb(ram_target: bool, measured_disk_mb: Option<u64>) -> u64 {
     measured_disk_mb.map_or(UNMEASURED_DISK_MB, |d| d.saturating_mul(2).max(CEILING_FLOOR_MB))
 }
 
-/// The jobs to ask for when the door still refuses after make-room: half, `None` at one job (then the build waits
-/// at the door: a lone one-job build is the least it can be).
-pub fn fewer_jobs(jobs: u32) -> Option<u32> {
-    (jobs > 1).then_some(jobs / 2)
+/// The jobs to ask for when the door still refuses after make-room: the MOST below `jobs` that `fits` (the door
+/// would grant that many now), 1 when none does (then the build waits at the door: a lone one-job build is the
+/// least it can be), `None` at one job.
+/// ⚠️ NEVER a blind halving: 8 jobs refused for 228 MB were halved to 4 while 7 fitted, and a full rebuild took
+/// 56.8 s where its critical path is 23.8 s (2026-12-08). `fits` is asked from the top down, so it is asked at most
+/// `jobs - 1` times.
+pub fn fewer_jobs(jobs: u32, fits: impl Fn(u32) -> bool) -> Option<u32> {
+    (jobs > 1).then(|| (1..jobs).rev().find(|&j| fits(j)).unwrap_or(1))
 }
 
 /// The line a build says when the memory door refused what forge's own arithmetic admitted. ⚠️ NEVER silent:
@@ -465,8 +469,17 @@ mod tests {
         let l = super::door_refused(r, true);
         assert!(l.starts_with(r) && l.contains("make-room, then waiting") && l.contains("place stays held"), "{l}");
         assert!(super::door_refused(r, false).contains("no make-room declared"));
-        // Still refused: half the jobs, down to one, then the door's wait.
-        assert_eq!((super::fewer_jobs(12), super::fewer_jobs(3), super::fewer_jobs(2), super::fewer_jobs(1)), (Some(6), Some(1), Some(1), None));
+    }
+
+    #[test]
+    fn a_build_still_refused_takes_the_most_jobs_the_door_grants() {
+        // Still refused: the most jobs the door grants (08/12 numbers: 7 of 8 fit, never halved to 4), one when
+        // none fits, then the door's wait; never asked above the refused count.
+        let need = super::Need { per_job_mb: 552, whole_mb: 9241, inside_mb: 2644 };
+        let door = |j: u32| super::ceiling(Some(need), need.reserve(j), 0).0 + 512 <= 7344;
+        assert_eq!(super::fewer_jobs(8, door), Some(7));
+        assert_eq!((super::fewer_jobs(12, |_| false), super::fewer_jobs(2, |_| true), super::fewer_jobs(1, |_| true)), (Some(1), Some(1), None));
+        assert_eq!(super::fewer_jobs(8, |j| j < 8), Some(7));
     }
 
     /// The door's promises to a VM shrink the jobs to what the door will grant, never a wait (07/12/2026 numbers).

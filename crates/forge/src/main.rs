@@ -432,7 +432,14 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 // ⚠️ Still refused with nothing to wait for: fewer jobs, a smaller reservation, NEVER an endless wait
                 // (07/12/2026: 12 jobs, 6956 MB, the door could grant 6906; the test run waited until the bench cut it).
                 if !fits(&adm) {
-                    if let Some(fewer) = forge_decide::fewer_jobs(adm.jobs) {
+                    // The door is asked for each smaller count, its least ceiling as `admission` would compute it.
+                    // Unmeasured: the ceiling does not shrink with the jobs, so it halves as before.
+                    let (need, half) = (forge_os::read_need(&s.name), adm.jobs / 2);
+                    let door = |j: u32| match need {
+                        Some(n) => forge_os::door_fits(forge_decide::ceiling(Some(n), n.reserve(j), 0).0.saturating_add(beside)),
+                        None => j <= half,
+                    };
+                    if let Some(fewer) = forge_decide::fewer_jobs(adm.jobs, door) {
                         let l = format!("still refused by the door: {fewer} job(s) instead of {}", adm.jobs);
                         say(&l);
                         journal(s, &l);
