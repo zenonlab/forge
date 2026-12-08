@@ -88,7 +88,7 @@ fn a_measured_build_starts_beside_a_running_one_with_the_jobs_that_fit() {
     let d = scratch("beside");
     let lock = lock_name("beside");
     conf(&d, &d.join("target"), &lock, print_env_runner());
-    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 1, whole_mb: 1 });
+    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 1, whole_mb: 1, inside_mb: 0 });
     let running = forge_os::take_place(&lock, 0, 0, 1).unwrap().expect("the test takes a place first");
     let o = forge(&d, &["CARGO_BUILD_JOBS"], &[]);
     drop(running);
@@ -220,6 +220,13 @@ fn eater() {
             }
         }
     }
+    // `report:<text>`: the runner writes <text> (`;` = new line) where FORGE_REPORT says, then succeeds.
+    if let Ok(r) = std::env::var(ROLE)
+        && let Some(text) = r.strip_prefix("report:")
+    {
+        std::fs::write(std::env::var(forge_os::REPORT_VAR).expect("forge names the report file"), text.replace(';', "\n")).unwrap();
+        return;
+    }
     // `once:<file>`: the runner says « hit my ceiling » (exit 12) the first time, then succeeds.
     if let Ok(r) = std::env::var(ROLE)
         && let Some(mark) = r.strip_prefix("once:")
@@ -269,7 +276,7 @@ fn a_build_that_hits_its_memory_ceiling_grows_its_need_and_starts_again() {
     let me = std::env::current_exe().unwrap();
     conf(&d, &d.join("target"), &lock, &format!("runner {} --exact --quiet", me.display()));
     // Measured 300 MB: its ceiling is at most 600 MB, the build takes 700.
-    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 300, whole_mb: 300 });
+    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 300, whole_mb: 300, inside_mb: 0 });
     let o = forge(&d, &["eater"], &[(ROLE, "eat:700")]);
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     assert!(said(&o).contains("OVER ITS MEMORY CEILING: cargo failed at the 600 MB the door gave it; its need is now 1200 MB"), "{}", said(&o));
@@ -284,11 +291,34 @@ fn a_runner_that_says_it_hit_its_ceiling_grows_its_need_and_starts_again() {
     let lock = lock_name("said");
     let me = std::env::current_exe().unwrap();
     conf(&d, &d.join("target"), &lock, &format!("runner {} --exact --quiet\nceiling-exit 12", me.display()));
-    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 300, whole_mb: 300 });
+    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 300, whole_mb: 300, inside_mb: 0 });
     let mark = d.join("said");
     let o = forge(&d, &["eater"], &[(ROLE, &format!("once:{}", mark.display()))]);
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     assert!(said(&o).contains("its need is now 1200 MB, it starts again"), "{}", said(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A runner sees what forge cannot (a WSL rustc, its tmpfs): its report sets one job's cost and the in-ceiling
+/// RAM disk, and replaces a per-job need measured with that disk inside it (08/12/2026: 2 531 MB « a job »,
+/// one job, 2 min 50 s). A refused report is said and measures nothing from it.
+#[test]
+fn a_runner_report_sets_one_jobs_cost_and_its_ram_disk() {
+    let d = scratch("report");
+    let lock = lock_name("report");
+    let me = std::env::current_exe().unwrap();
+    conf(&d, &d.join("target"), &lock, &format!("runner {} --exact --quiet", me.display()));
+    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 2_531, whole_mb: 9_241, inside_mb: 0 });
+    let o = forge(&d, &["eater"], &[(ROLE, "report:process-peak-mb 812;ram-disk-mb 2648")]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    let n = forge_os::read_need(project(&lock)).unwrap();
+    assert_eq!((n.per_job_mb, n.inside_mb), (812, 2_648), "the runner's report is the measure: {n:?}");
+    assert!(n.whole_mb >= 9_241, "the whole never goes down: {n:?}");
+    let o = forge(&d, &["eater"], &[(ROLE, "report:swap-mb 3")]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert!(said(&o).contains("runner report refused, measured without it: unknown report key: swap-mb"), "{}", said(&o));
+    let n = forge_os::read_need(project(&lock)).unwrap();
+    assert_eq!((n.per_job_mb, n.inside_mb), (812, 2_648), "a refused report never lowers the need: {n:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -302,7 +332,7 @@ fn a_build_gives_way_to_a_more_important_job_and_starts_again_after_it() {
     let me = std::env::current_exe().unwrap();
     conf(&d, &d.join("target"), &lock, &format!("runner {} --exact --quiet", me.display()));
     // A big measure: the build holds GBs, so the margins below outlast what the suite's other tests eat meanwhile.
-    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 1_500, whole_mb: 1_500 });
+    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 1_500, whole_mb: 1_500, inside_mb: 0 });
     let machine = d.join("admit.conf");
     std::fs::write(&machine, "floor-mb 0\n").unwrap();
     let ledger = d.join("admit-ledger");

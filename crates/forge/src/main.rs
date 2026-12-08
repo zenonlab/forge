@@ -385,6 +385,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         }
     }
     let tmp = temp.to_string_lossy().into_owned();
+    let report = temp.join("forge-report");
     let (program, args): (&str, Vec<String>) = match &s.runner {
         Some(r) => (r[0].as_str(), r[1..].iter().chain(cargo_args).cloned().collect()),
         None => ("cargo", cargo_args.to_vec()),
@@ -400,7 +401,13 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // --hold-lock) MUST see that its parent holds one, or it waits for itself forever. The claim is true
         // exactly as long as this child lives (forge releases the place after it ends).
         // Both in ONE hand_down: WSLENV must name both (see hand_down).
-        env.extend(forge_os::hand_down(&[("CARGO_BUILD_JOBS", adm.jobs.to_string()), (LOCK_HELD, adm.place.name.clone())]));
+        // The runner's report (forge_decide::Report) starts absent each turn: a stale one never measures.
+        let _ = std::fs::remove_file(&report);
+        env.extend(forge_os::hand_down(&[
+            ("CARGO_BUILD_JOBS", adm.jobs.to_string()),
+            (LOCK_HELD, adm.place.name.clone()),
+            (forge_os::REPORT_VAR, report.to_string_lossy().into_owned()),
+        ]));
         if !adm.alone || adm.jobs < u32::try_from(forge_os::places()).unwrap_or(u32::MAX) {
             say(&format!("{} job(s), beside {} build(s)", adm.jobs, forge_os::running(&s.lock, Some(adm.place.index)).len()));
         }
@@ -587,14 +594,21 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         };
         match turn {
             Ok(code) => {
-                // The need per job on THIS machine: the biggest single process (native builds) or the RAM it
-                // took (a WSL runner's rustc is invisible to the process accounting), whichever is larger.
+                // The need on THIS machine: what the runner reported (its biggest process, its in-ceiling RAM
+                // disk), else the biggest single process (native builds) or the RAM it took over its jobs.
                 let took = match (adm.start_ram, lowest) {
                     (Some(a), Some(l)) => a.saturating_sub(l),
                     _ => 0,
                 };
-                let per_job = forge_decide::measured_per_job(took, 0, adm.jobs, true, None).max(forge_os::peak_process_mb().filter(|m| *m > 0));
                 let whole = took.max(forge_os::peak_build_mb().unwrap_or(0));
+                let reported = match std::fs::read_to_string(&report) {
+                    Ok(t) => forge_decide::parse_report(&t).unwrap_or_else(|e| {
+                        say(&format!("runner report refused, measured without it: {e}"));
+                        forge_decide::Report::default()
+                    }),
+                    Err(_) => forge_decide::Report::default(),
+                };
+                let measured = forge_decide::measured_from(took, adm.jobs, forge_os::peak_process_mb(), whole, reported);
                 let known = forge_os::read_need(&s.name);
                 // A crowded build counts the others' memory as its own: kept only when nothing is known yet.
                 // ⚠️ Only a build that SUCCEEDED measures: a refused or failed one ran a fraction of the work
@@ -607,10 +621,10 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                     forge_os::write_disk_need(&s.name, b.saturating_sub(a));
                 }
                 if code == 0
-                    && let Some(per_job_mb) = per_job
+                    && let Some(m) = measured
                     && (!crowded || known.is_none())
                 {
-                    let need = forge_decide::measured_need(known, forge_decide::Need { per_job_mb, whole_mb: whole.max(per_job_mb) });
+                    let need = forge_decide::measured_need(known, m);
                     if Some(need) != known {
                         forge_os::write_need(&s.name, need);
                     }

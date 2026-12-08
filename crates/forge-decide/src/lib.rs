@@ -110,19 +110,25 @@ pub enum Admit {
 }
 
 /// A project's need on THIS machine, measured by its last lone build (MB): its biggest single process (what
-/// one more cargo job costs) and the whole build's peak (a build rarely runs all its jobs at once).
+/// one more cargo job costs), the whole build's peak (a build rarely runs all its jobs at once) and what it
+/// writes to a RAM disk counted INSIDE its own ceiling (`inside_mb`: a runner's tmpfs target, reported by the
+/// runner; 0 when none). ⚠️ That disk is paid ONCE per build, never per job: counted in each job, 2.6 GB of
+/// tmpfs became « 2 531 MB a job » and a 12-core machine built on one job (08/12/2026: 2 min 50 s).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Need {
     pub per_job_mb: u64,
     pub whole_mb: u64,
+    pub inside_mb: u64,
 }
 
 impl Need {
-    /// What a build with `jobs` jobs reserves: never more than its measured peak, never less than one job.
+    /// What a build with `jobs` jobs reserves: never more than its measured peak, never less than one job;
+    /// its in-ceiling RAM disk once, on top of the jobs.
     /// ⚠️ NOT jobs × per job alone: measured 06/12/2026, assay reserved 6.3 GB that way for a build that took a
     /// few hundred MB, and a 4th project waited for RAM nobody used.
     pub fn reserve(self, jobs: u32) -> u64 {
-        (self.per_job_mb * u64::from(jobs.max(1))).min(self.whole_mb).max(self.per_job_mb)
+        let least = self.per_job_mb.saturating_add(self.inside_mb);
+        (self.per_job_mb.saturating_mul(u64::from(jobs.max(1))).saturating_add(self.inside_mb)).min(self.whole_mb.max(least)).max(least)
     }
 }
 
@@ -147,7 +153,12 @@ pub fn admit(room_mb: u64, running: usize, need: Option<Need>, cores: u32) -> Ad
         None => Admit::Wait,
         Some(n) => {
             // Its whole peak fits: every core. Otherwise as many jobs as fit, one job's cost each.
-            let fits = if n.reserve(cores) <= room_mb { cores } else { (room_mb / n.per_job_mb.max(1)).min(u64::from(cores)) as u32 };
+            // The in-ceiling RAM disk is taken from the room ONCE, before the jobs share the rest.
+            let fits = if n.reserve(cores) <= room_mb {
+                cores
+            } else {
+                (room_mb.saturating_sub(n.inside_mb) / n.per_job_mb.max(1)).min(u64::from(cores)) as u32
+            };
             if fits >= 1 {
                 Admit::Start { jobs: fits }
             } else if running == 0 {
@@ -187,7 +198,7 @@ pub const CEILING_FLOOR_MB: u64 = 512;
 pub fn ceiling(need: Option<Need>, reserved_mb: u64, room_mb: u64) -> (u64, u64) {
     match need {
         Some(n) => {
-            let min = reserved_mb.max(n.per_job_mb).max(CEILING_FLOOR_MB);
+            let min = reserved_mb.max(n.per_job_mb.saturating_add(n.inside_mb)).max(CEILING_FLOOR_MB);
             (min, n.whole_mb.saturating_mul(2).max(min))
         }
         None => (UNMEASURED_JOB_MB.max(CEILING_FLOOR_MB), room_mb.max(UNMEASURED_JOB_MB)),
@@ -200,10 +211,12 @@ pub fn ceiling(need: Option<Need>, reserved_mb: u64, room_mb: u64) -> (u64, u64)
 /// (`2 × ceiling / jobs`): ⚠️ without it a per-job need measured too low keeps buying as many jobs as before
 /// in the next, too small, ceiling, and the build fails at it again and again (07/12/2026: assay, 34 MB a job
 /// recorded, 12 jobs failed at 512, 702, 692 then 644 MB).
+/// The in-ceiling RAM disk is kept and left out of the jobs' share (it does not grow with the jobs).
 pub fn grown_need(known: Option<Need>, ceiling_mb: u64, jobs: u32) -> Need {
     let whole = ceiling_mb.saturating_mul(2).max(known.map_or(0, |n| n.whole_mb));
-    let share = ceiling_mb.saturating_mul(2) / u64::from(jobs.max(1));
-    Need { per_job_mb: known.map_or(UNMEASURED_JOB_MB, |n| n.per_job_mb).max(share).min(whole), whole_mb: whole }
+    let inside = known.map_or(0, |n| n.inside_mb);
+    let share = ceiling_mb.saturating_mul(2).saturating_sub(inside) / u64::from(jobs.max(1));
+    Need { per_job_mb: known.map_or(UNMEASURED_JOB_MB, |n| n.per_job_mb).max(share).min(whole), whole_mb: whole, inside_mb: inside }
 }
 
 /// The need written after a build that SUCCEEDED: neither its job peak nor its whole ever goes DOWN.
@@ -211,9 +224,56 @@ pub fn grown_need(known: Option<Need>, ceiling_mb: u64, jobs: u32) -> Need {
 /// job), the next full build would then start with as many jobs in too small a ceiling and fail at it, every
 /// time (06/12/2026: forge killed at 512 MB, 1024 after; 07/12: assay, four failures in a row). A need too
 /// high only costs parallelism; one too low costs the build.
+/// ⚠️ ONE exception, a change of method: the first build whose runner reports its in-ceiling disk replaces a
+/// known per-job need measured WITHOUT that report (it held the disk, divided by the jobs: 08/12/2026, the
+/// coquille's 2 531 MB a job were its 2.6 GB of tmpfs). Never lowered again afterwards.
 pub fn measured_need(known: Option<Need>, measured: Need) -> Need {
     let whole = measured.whole_mb.max(known.map_or(0, |n| n.whole_mb));
-    Need { per_job_mb: measured.per_job_mb.max(known.map_or(0, |n| n.per_job_mb)).min(whole), whole_mb: whole }
+    let method_changed = measured.inside_mb > 0 && known.is_some_and(|n| n.inside_mb == 0);
+    let known_job = if method_changed { 0 } else { known.map_or(0, |n| n.per_job_mb) };
+    Need {
+        per_job_mb: measured.per_job_mb.max(known_job).min(whole),
+        whole_mb: whole,
+        inside_mb: measured.inside_mb.max(known.map_or(0, |n| n.inside_mb)),
+    }
+}
+
+/// What a RUNNER measured where forge cannot see (a WSL runner's rustc and tmpfs live in the Linux VM): the file
+/// named by `FORGE_REPORT`, one `key MB` a line. `process-peak-mb` = its biggest single process (one job's cost),
+/// `ram-disk-mb` = what the build wrote to a RAM disk counted in its own ceiling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub process_peak_mb: Option<u64>,
+    pub ram_disk_mb: Option<u64>,
+}
+
+/// Reads a runner's report. ⚠️ An unknown key or a value that is not a number REFUSES the whole report (named):
+/// a half-read report would measure a need from a guess.
+pub fn parse_report(text: &str) -> Result<Report, String> {
+    let mut r = Report::default();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (key, value) = line.split_once(' ').ok_or_else(|| format!("report line without a value: {line}"))?;
+        let mb: u64 = value.trim().parse().map_err(|_| format!("report value is not MB: {line}"))?;
+        match key {
+            "process-peak-mb" => r.process_peak_mb = Some(mb),
+            "ram-disk-mb" => r.ram_disk_mb = Some(mb),
+            _ => return Err(format!("unknown report key: {key}")),
+        }
+    }
+    Ok(r)
+}
+
+/// The need a SUCCEEDED build measured: `took_mb` = the RAM it took as the machine saw it, over `jobs` jobs;
+/// `process_peak_mb` = the biggest process the OS saw; `report` = what the runner saw.
+/// ⚠️ A runner's process peak IS one job's cost: never `took / jobs`, which holds its RAM disk and the page
+/// cache (08/12/2026: 2 531 MB « a job » for a rustc of far less). Without a report, the larger of the two.
+pub fn measured_from(took_mb: u64, jobs: u32, process_peak_mb: Option<u64>, whole_mb: u64, report: Report) -> Option<Need> {
+    let per_job = match report.process_peak_mb.filter(|m| *m > 0) {
+        Some(p) => Some(p),
+        None => measured_per_job(took_mb, 0, jobs, true, None).max(process_peak_mb.filter(|m| *m > 0)),
+    }?;
+    let inside = report.ram_disk_mb.unwrap_or(0);
+    Some(Need { per_job_mb: per_job, whole_mb: whole_mb.max(per_job.saturating_add(inside)), inside_mb: inside })
 }
 
 /// What a build first writes to a RAM-disk target, before any measure (a first cargo build of a mid project).
@@ -318,33 +378,81 @@ mod ceiling_tests {
 
     #[test]
     fn a_small_build_never_lowers_the_need() {
-        let grown = Need { per_job_mb: 300, whole_mb: 1_024 };
-        let small = Need { per_job_mb: 200, whole_mb: 250 };
+        let grown = Need { per_job_mb: 300, whole_mb: 1_024, inside_mb: 0 };
+        let small = Need { per_job_mb: 200, whole_mb: 250, inside_mb: 0 };
         assert_eq!(measured_need(Some(grown), small), grown, "neither the whole nor the job peak goes down");
         assert_eq!(measured_need(None, small), small);
-        let big = Need { per_job_mb: 900, whole_mb: 4_000 };
+        let big = Need { per_job_mb: 900, whole_mb: 4_000, inside_mb: 0 };
         assert_eq!(measured_need(Some(grown), big), big);
     }
 
     #[test]
     fn ceiling_gives_headroom_and_grows_on_a_hit() {
-        let n = Need { per_job_mb: 500, whole_mb: 1_500 };
+        let n = Need { per_job_mb: 500, whole_mb: 1_500, inside_mb: 0 };
         assert_eq!(ceiling(Some(n), 1_000, 9_000), (1_000, 3_000));
         assert_eq!(ceiling(Some(n), 100, 9_000), (CEILING_FLOOR_MB, 3_000));
-        assert_eq!(ceiling(Some(Need { per_job_mb: 1, whole_mb: 1 }), 1, 9_000), (CEILING_FLOOR_MB, CEILING_FLOOR_MB));
+        assert_eq!(ceiling(Some(Need { per_job_mb: 1, whole_mb: 1, inside_mb: 0 }), 1, 9_000), (CEILING_FLOOR_MB, CEILING_FLOOR_MB));
         assert_eq!(ceiling(None, 9_000, 9_000), (UNMEASURED_JOB_MB, 9_000));
         assert_eq!(ceiling(None, 0, 0), (UNMEASURED_JOB_MB, UNMEASURED_JOB_MB));
-        assert_eq!(grown_need(Some(n), 3_000, 12), Need { per_job_mb: 500, whole_mb: 6_000 });
-        assert_eq!(grown_need(None, 2_000, 12), Need { per_job_mb: UNMEASURED_JOB_MB, whole_mb: 4_000 });
+        assert_eq!(grown_need(Some(n), 3_000, 12), Need { per_job_mb: 500, whole_mb: 6_000, inside_mb: 0 });
+        assert_eq!(grown_need(None, 2_000, 12), Need { per_job_mb: UNMEASURED_JOB_MB, whole_mb: 4_000, inside_mb: 0 });
         // The next turn's ceiling is above the one it hit.
         let (_, max) = ceiling(Some(grown_need(Some(n), 3_000, 12)), 1_000, 99_000);
         assert!(max > 3_000);
         // 07/12: a per-job need measured too low (34 MB) grows with the hit, so the next turn buys fewer jobs.
-        let low = Need { per_job_mb: 34, whole_mb: 1_404 };
+        let low = Need { per_job_mb: 34, whole_mb: 1_404, inside_mb: 0 };
         let g = grown_need(Some(low), 702, 12);
-        assert_eq!(g, Need { per_job_mb: 117, whole_mb: 1_404 });
+        assert_eq!(g, Need { per_job_mb: 117, whole_mb: 1_404, inside_mb: 0 });
         assert_eq!(grown_need(Some(low), 702, 1).per_job_mb, 1_404, "one job alone failed: it needs twice the ceiling");
         assert!(matches!(admit(702, 1, Some(g), 12), Admit::Start { jobs } if jobs < 12), "fewer jobs in the same room");
+    }
+
+    /// 08/12/2026: the coquille's 2.6 GB of tmpfs, counted in each job, bought ONE job (2 min 50 s). The
+    /// in-ceiling RAM disk is paid once per build: reserved, in the ceiling's floor, out of the jobs' share.
+    #[test]
+    fn an_in_ceiling_ram_disk_is_paid_once_never_per_job() {
+        let n = Need { per_job_mb: 800, whole_mb: 9_241, inside_mb: 2_600 };
+        assert_eq!(n.reserve(1), 3_400, "one job and the disk");
+        assert_eq!(n.reserve(3), 5_000, "the disk once, not three times");
+        assert_eq!(n.reserve(12), 9_241, "never past the measured whole");
+        assert_eq!(Need { per_job_mb: 800, whole_mb: 1_000, inside_mb: 2_600 }.reserve(4), 3_400, "never under one job and the disk");
+        // 5 085 MB of room: the disk first, then 3 jobs of 800 (counted per job it would have been 1).
+        assert_eq!(admit(5_085, 0, Some(n), 12), Admit::Start { jobs: 3 });
+        assert_eq!(admit(5_085, 0, Some(Need { inside_mb: 0, ..n }), 12), Admit::Start { jobs: 6 });
+        assert_eq!(ceiling(Some(n), 0, 9_000).0, 3_400, "the ceiling's floor holds one job AND the disk");
+        // A hit grows the jobs' share without the disk, and keeps the disk.
+        assert_eq!(grown_need(Some(n), 5_000, 3), Need { per_job_mb: 2_466, whole_mb: 10_000, inside_mb: 2_600 });
+        // The first build that reports its disk replaces a per-job need measured with the disk inside it.
+        let old = Need { per_job_mb: 2_531, whole_mb: 9_241, inside_mb: 0 };
+        let first = Need { per_job_mb: 800, whole_mb: 5_000, inside_mb: 2_600 };
+        assert_eq!(measured_need(Some(old), first), Need { per_job_mb: 800, whole_mb: 9_241, inside_mb: 2_600 });
+        // Afterwards nothing goes down again, the disk neither.
+        let small = Need { per_job_mb: 300, whole_mb: 1_000, inside_mb: 100 };
+        assert_eq!(measured_need(Some(first), small), Need { per_job_mb: 800, whole_mb: 5_000, inside_mb: 2_600 });
+        // A build without a report never lowers a known per-job need.
+        assert_eq!(measured_need(Some(old), Need { per_job_mb: 10, whole_mb: 10, inside_mb: 0 }).per_job_mb, 2_531);
+    }
+
+    /// A runner's report is read whole or refused whole, and its process peak IS one job's cost.
+    #[test]
+    fn a_runner_report_measures_what_forge_cannot_see() {
+        let r = parse_report("process-peak-mb 812\nram-disk-mb 2648\n").unwrap();
+        assert_eq!(r, Report { process_peak_mb: Some(812), ram_disk_mb: Some(2_648) });
+        assert_eq!(parse_report("").unwrap(), Report::default());
+        assert!(parse_report("process-peak-mb 812\nswap-mb 3\n").unwrap_err().contains("unknown report key: swap-mb"));
+        assert!(parse_report("ram-disk-mb lots").unwrap_err().contains("not MB"));
+        assert!(parse_report("ram-disk-mb").unwrap_err().contains("without a value"));
+        // With the report: its peak, never took / jobs; the whole holds at least one job and the disk.
+        let m = measured_from(7_600, 1, Some(9), 7_600, r).unwrap();
+        assert_eq!(m, Need { per_job_mb: 812, whole_mb: 7_600, inside_mb: 2_648 });
+        assert_eq!(measured_from(100, 1, None, 100, r).unwrap().whole_mb, 3_460);
+        // Without: the larger of took / jobs and the process peak (unchanged behaviour).
+        assert_eq!(measured_from(3_000, 3, Some(400), 3_000, Report::default()).unwrap().per_job_mb, 1_000);
+        assert_eq!(measured_from(3_000, 3, Some(1_500), 3_000, Report::default()).unwrap().per_job_mb, 1_500);
+        assert_eq!(measured_from(0, 3, None, 0, Report::default()), None, "nothing measured, nothing written");
+        // A zero peak in a report is no measure.
+        let zero = Report { process_peak_mb: Some(0), ram_disk_mb: None };
+        assert_eq!(measured_from(3_000, 3, None, 3_000, zero).unwrap().per_job_mb, 1_000);
     }
 }
 
@@ -364,7 +472,7 @@ mod tests {
     /// The door's promises to a VM shrink the jobs to what the door will grant, never a wait (07/12/2026 numbers).
     #[test]
     fn room_counts_what_the_door_promised_beside_builds() {
-        let need = Some(Need { per_job_mb: 537, whole_mb: 6_444 });
+        let need = Some(Need { per_job_mb: 537, whole_mb: 6_444, inside_mb: 0 });
         let r = room(9_592, 3_072, 0, 2_593);
         assert_eq!(r, 3_927);
         let Admit::Start { jobs } = admit(r, 0, need, 12) else { panic!("a build alone always starts") };
@@ -418,18 +526,18 @@ mod tests {
     #[test]
     fn the_arbiter_fills_the_machine_and_never_more() {
         // Room for 3 jobs of 1000 MB on 16 cores: 3 jobs. Room for 0 beside a running build: wait.
-        let big = Some(Need { per_job_mb: 1000, whole_mb: 99_000 });
+        let big = Some(Need { per_job_mb: 1000, whole_mb: 99_000, inside_mb: 0 });
         assert_eq!(admit(3500, 2, big, 16), Admit::Start { jobs: 3 });
         assert_eq!(admit(500, 1, big, 16), Admit::Wait);
         // Never more jobs than cores; alone always starts, even with no room (pressure halves it later).
-        assert_eq!(admit(99_000, 0, Some(Need { per_job_mb: 100, whole_mb: 99_000 }), 8), Admit::Start { jobs: 8 });
+        assert_eq!(admit(99_000, 0, Some(Need { per_job_mb: 100, whole_mb: 99_000, inside_mb: 0 }), 8), Admit::Start { jobs: 8 });
         assert_eq!(admit(0, 0, big, 8), Admit::Start { jobs: 1 });
         // A build whose whole peak fits gets every core, though jobs × per job would not fit.
-        let small = Need { per_job_mb: 200, whole_mb: 600 };
+        let small = Need { per_job_mb: 200, whole_mb: 600, inside_mb: 0 };
         assert_eq!(admit(700, 3, Some(small), 32), Admit::Start { jobs: 32 });
         assert_eq!(small.reserve(32), 600);
         assert_eq!(small.reserve(2), 400);
-        assert_eq!(Need { per_job_mb: 200, whole_mb: 50 }.reserve(4), 200, "never less than one job");
+        assert_eq!(Need { per_job_mb: 200, whole_mb: 50, inside_mb: 0 }.reserve(4), 200, "never less than one job");
         // Never measured here: alone (its measure), on 1 GB a job, never beside another build.
         assert_eq!(admit(99_000, 0, None, 4), Admit::Start { jobs: 4 });
         assert_eq!(admit(99_000, 1, None, 4), Admit::Wait);

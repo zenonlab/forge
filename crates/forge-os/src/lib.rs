@@ -169,18 +169,20 @@ pub fn write_disk_need(project: &str, grown_mb: u64) {
     write_shared(&need_file(&format!("{project}.disk")), &format!("{keep}\n"));
 }
 
-/// A project's need on THIS machine, as its last lone build left it: "<per job MB> <whole build MB>".
+/// A project's need on THIS machine, as its last lone build left it: "<per job MB> <whole build MB> <in-ceiling RAM disk MB>".
 pub fn read_need(project: &str) -> Option<forge_decide::Need> {
     let text = std::fs::read_to_string(need_file(project)).ok()?;
     let n: Vec<u64> = text.split_whitespace().filter_map(|w| w.parse().ok()).collect();
     match n[..] {
-        [per_job_mb, whole_mb] if per_job_mb > 0 && whole_mb > 0 => Some(forge_decide::Need { per_job_mb, whole_mb }),
+        // Two numbers = written before the in-ceiling RAM disk was measured (none known).
+        [per_job_mb, whole_mb] if per_job_mb > 0 && whole_mb > 0 => Some(forge_decide::Need { per_job_mb, whole_mb, inside_mb: 0 }),
+        [per_job_mb, whole_mb, inside_mb] if per_job_mb > 0 && whole_mb > 0 => Some(forge_decide::Need { per_job_mb, whole_mb, inside_mb }),
         _ => None,
     }
 }
 
 pub fn write_need(project: &str, need: forge_decide::Need) {
-    write_shared(&need_file(project), &format!("{} {}\n", need.per_job_mb, need.whole_mb));
+    write_shared(&need_file(project), &format!("{} {} {}\n", need.per_job_mb, need.whole_mb, need.inside_mb));
 }
 
 /// A place this build holds: released when dropped or when the process dies.
@@ -510,22 +512,29 @@ pub fn guard_main() -> i32 {
     }
 }
 
+/// The variables `hand_down` carries as a path (WSLENV `/p`).
+/// File where a runner reports what forge cannot measure itself (`forge_decide::parse_report`).
+pub const REPORT_VAR: &str = "FORGE_REPORT";
+pub const PATH_VARS: &[&str] = &[REPORT_VAR];
+
 /// Environment handing each `var=value` to the child and, on Windows, ACROSS WSL: WSLENV lists the variables
 /// WSL carries from Windows to Linux processes and back (Microsoft, "Share environment variables between
 /// Windows and WSL"; a bare name = carried as it is, both ways). Without it a Linux child never sees `var`.
 /// ⚠️ ALL the variables in ONE call: WSLENV is built once. Two calls would each rebuild it from forge's own
 /// and the last would drop the first's name (CI, 06/12/2026: CARGO_BUILD_JOBS lost on a bare runner).
+/// A variable of `PATH_VARS` is a FILE path: WSL translates it (`/p` flag, same Microsoft page), else a Linux
+/// runner would get a Windows drive path and write nowhere.
 pub fn hand_down(vars: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
     #[allow(unused_mut)]
     let mut env = vars.to_vec();
     #[cfg(windows)]
     {
         let cur = std::env::var("WSLENV").unwrap_or_default();
-        let mut names: Vec<&str> = cur.split(':').filter(|e| !e.is_empty()).collect();
+        let mut names: Vec<String> = cur.split(':').filter(|e| !e.is_empty()).map(String::from).collect();
         let before = names.len();
         for (var, _) in vars {
             if !names.iter().any(|e| e.split('/').next() == Some(*var)) {
-                names.push(var);
+                names.push(if PATH_VARS.contains(var) { format!("{var}/p") } else { (*var).to_string() });
             }
         }
         if names.len() > before {

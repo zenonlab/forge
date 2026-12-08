@@ -49,6 +49,9 @@ matter are this machine's: forge keeps the place, floors, budget and eviction he
 `FORGE_LOCK_HELD=<place>` and `CARGO_BUILD_JOBS=<jobs>` (carried across WSL by `WSLENV` on Windows): a
 wrapper must not take a place again, or it waits for itself. `forge --hold-lock` believes that claim only
 while that place is really held, so a stale variable never lets an extra build through.
+A runner that sees what forge cannot (a WSL rustc, a tmpfs target) writes `process-peak-mb <MB>` and
+`ram-disk-mb <MB>` lines to the file named by `FORGE_REPORT` (CONTRACT F11b): one job's cost, and a RAM disk
+counted inside its own ceiling that is reserved once per build, never per job.
 
 A build dies with forge, however forge dies (Ctrl-C, `timeout`, `kill -9`): on Unix a guard (`forge --guard`,
 started by forge, never by hand) leads the build's process group and kills it when its pipe from forge

@@ -55,6 +55,16 @@ changing its clause in the same commit.
   appended beside the build directories, the journal halved past 256 KiB.
 - F11. `runner` replaces cargo (cargo arguments appended); every child sees `FORGE_LOCK_HELD=<place>` and
   `CARGO_BUILD_JOBS=<jobs>`, and on Windows `WSLENV` carries both across WSL. Test: `door::the_runner_replaces_cargo_and_is_told_the_lock_is_held`.
+- F11b. Every child also sees `FORGE_REPORT=<file>` (a path: `WSLENV` `/p` translates it), absent at each turn's
+  start. A runner that measures what forge cannot see (a WSL rustc, a tmpfs target) writes one `key MB` a line:
+  `process-peak-mb` (its biggest process = one job's cost) and `ram-disk-mb` (what the build wrote to a RAM disk
+  counted inside its own ceiling). After a successful build the report IS the measure: never `took / jobs`,
+  which holds that disk (a 12-core machine built on one job). The disk is reserved ONCE per build, in the
+  ceiling's floor and before the jobs share the room; the first report replaces a per-job need measured
+  without one. An unknown key or a non-number refuses the whole report, said, measured without it. Tests:
+  `door::a_runner_report_sets_one_jobs_cost_and_its_ram_disk`,
+  `forge-decide::an_in_ceiling_ram_disk_is_paid_once_never_per_job`,
+  `forge-decide::a_runner_report_measures_what_forge_cannot_see`.
 - F12. Under a floor, after eviction gave nothing: `make-room` commands in order, measured after each;
   before start, still crossed = refused (4) naming make-room; during the build the first turn that made
   room never cuts, a later one that did not clear the floor cuts (7). Tests:
