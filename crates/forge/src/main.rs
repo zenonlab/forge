@@ -137,7 +137,7 @@ fn admission(lock: &str, project: Option<&str>, reserve_mb: u64, dir: &Path, cap
         let arbiter = forge_os::lock(lock)?;
         let ram = forge_os::memory_left(forge_os::reading(dir));
         let run = forge_os::running(lock, None);
-        let need = ram.and(project.and_then(forge_os::read_need));
+        let need = ram.and(project.and_then(forge_os::need_now));
         let room = ram.map_or(0, |r| forge_decide::room(r, reserve_mb, still_reserved(&run, r), forge_os::door_promised_mb()));
         if let forge_decide::Admit::Start { jobs } = forge_decide::admit(room, run.len(), need, cores) {
             let jobs = jobs.min(cap.max(1));
@@ -451,7 +451,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 if !fits(&adm) {
                     // The door is asked for each smaller count, its least ceiling as `admission` would compute it.
                     // Unmeasured: the ceiling does not shrink with the jobs, so it halves as before.
-                    let (need, half) = (forge_os::read_need(&s.name), adm.jobs / 2);
+                    let (need, half) = (forge_os::need_now(&s.name), adm.jobs / 2);
                     let door = |j: u32| match need {
                         Some(n) => forge_os::door_fits(forge_decide::ceiling(Some(n), n.reserve(j), 0).0.saturating_add(beside)),
                         None => j <= half,
@@ -643,6 +643,12 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                     && let (Some(b), Some(a)) = (disk_before, forge_os::reading(&target).disk_mb)
                 {
                     forge_os::write_disk_need(&s.name, b.saturating_sub(a));
+                }
+                // The room its RAM disk has left: the bound of the next build's disk (always the latest, never a maximum).
+                if code == 0
+                    && let Some(free) = reported.ram_disk_free_mb
+                {
+                    forge_os::write_disk_free(&s.name, free);
                 }
                 if code == 0
                     && let Some(m) = measured

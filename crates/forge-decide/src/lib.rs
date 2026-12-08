@@ -132,6 +132,22 @@ impl Need {
     }
 }
 
+/// The need as the NEXT build can really use it: its in-ceiling RAM disk can never grow by more than the room
+/// that disk had left after the last successful build (`free_mb`, reported by the runner: a tmpfs is capped by its
+/// own size, so pages beyond it cannot exist). The cut comes off the whole too, never below one job and the disk.
+/// ⚠️ The STORED need is never lowered by this (measured_need keeps the biggest growth: an emptied disk refills).
+/// Paid 08/12/2026: a `cargo test` right after a full build asked its 3 607 MB of tmpfs growth again while that
+/// tmpfs, already full of the build, had 2 538 MB left: refused by the memory door three benches in a row.
+pub fn bounded_by_disk(need: Need, free_mb: Option<u64>) -> Need {
+    match free_mb {
+        Some(free) if free < need.inside_mb => {
+            let cut = need.inside_mb - free;
+            Need { per_job_mb: need.per_job_mb, whole_mb: need.whole_mb.saturating_sub(cut).max(need.per_job_mb.saturating_add(free)), inside_mb: free }
+        }
+        _ => need,
+    }
+}
+
 /// One more build of a project whose need is `need` (`None` = never measured on this machine).
 /// Room for this build's jobs (MB): RAM left − the machine's reserve − what the running builds reserved and may
 /// still take − what the memory door promised to jobs that are NOT builds (a VM, local AI).
@@ -245,6 +261,9 @@ pub fn measured_need(known: Option<Need>, measured: Need) -> Need {
 pub struct Report {
     pub process_peak_mb: Option<u64>,
     pub ram_disk_mb: Option<u64>,
+    /// `ram-disk-free-mb`: the room that RAM disk has left once the build is over (its own size cap minus what it
+    /// holds): the most the next build can write there (`bounded_by_disk`).
+    pub ram_disk_free_mb: Option<u64>,
 }
 
 /// Reads a runner's report. ⚠️ An unknown key or a value that is not a number REFUSES the whole report (named):
@@ -257,6 +276,7 @@ pub fn parse_report(text: &str) -> Result<Report, String> {
         match key {
             "process-peak-mb" => r.process_peak_mb = Some(mb),
             "ram-disk-mb" => r.ram_disk_mb = Some(mb),
+            "ram-disk-free-mb" => r.ram_disk_free_mb = Some(mb),
             _ => return Err(format!("unknown report key: {key}")),
         }
     }
@@ -444,11 +464,26 @@ mod ceiling_tests {
         assert_eq!(measured_need(Some(old), Need { per_job_mb: 10, whole_mb: 10, inside_mb: 0 }).per_job_mb, 2_531);
     }
 
+    /// A full RAM disk cannot grow by its learned growth again: the next build asks only the room it has left.
+    #[test]
+    fn a_ram_disk_never_asks_more_than_the_room_it_has_left() {
+        let n = Need { per_job_mb: 274, whole_mb: 9_241, inside_mb: 3_607 };
+        // 08/12/2026 measured: 2 538 MB left in the coquille's tmpfs after a full build.
+        assert_eq!(bounded_by_disk(n, Some(2_538)), Need { per_job_mb: 274, whole_mb: 8_172, inside_mb: 2_538 });
+        assert_eq!(bounded_by_disk(n, Some(2_538)).reserve(1), 2_812, "the cargo test after the build: one job and the room left");
+        // More room than the learned growth, or nothing reported: the need as stored (an emptied disk refills).
+        assert_eq!(bounded_by_disk(n, Some(6_144)), n);
+        assert_eq!(bounded_by_disk(n, None), n);
+        // A full disk: the jobs alone, the whole never under one job.
+        assert_eq!(bounded_by_disk(Need { per_job_mb: 500, whole_mb: 600, inside_mb: 3_000 }, Some(0)), Need { per_job_mb: 500, whole_mb: 500, inside_mb: 0 });
+    }
+
     /// A runner's report is read whole or refused whole, and its process peak IS one job's cost.
     #[test]
     fn a_runner_report_measures_what_forge_cannot_see() {
         let r = parse_report("process-peak-mb 812\nram-disk-mb 2648\n").unwrap();
-        assert_eq!(r, Report { process_peak_mb: Some(812), ram_disk_mb: Some(2_648) });
+        assert_eq!(r, Report { process_peak_mb: Some(812), ram_disk_mb: Some(2_648), ram_disk_free_mb: None });
+        assert_eq!(parse_report("ram-disk-free-mb 2538\n").unwrap().ram_disk_free_mb, Some(2_538));
         assert_eq!(parse_report("").unwrap(), Report::default());
         assert!(parse_report("process-peak-mb 812\nswap-mb 3\n").unwrap_err().contains("unknown report key: swap-mb"));
         assert!(parse_report("ram-disk-mb lots").unwrap_err().contains("not MB"));
@@ -462,7 +497,7 @@ mod ceiling_tests {
         assert_eq!(measured_from(3_000, 3, Some(1_500), 3_000, Report::default()).unwrap().per_job_mb, 1_500);
         assert_eq!(measured_from(0, 3, None, 0, Report::default()), None, "nothing measured, nothing written");
         // A zero peak in a report is no measure.
-        let zero = Report { process_peak_mb: Some(0), ram_disk_mb: None };
+        let zero = Report { process_peak_mb: Some(0), ram_disk_mb: None, ram_disk_free_mb: None };
         assert_eq!(measured_from(3_000, 3, None, 3_000, zero).unwrap().per_job_mb, 1_000);
     }
 }

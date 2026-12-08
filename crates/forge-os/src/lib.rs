@@ -169,6 +169,23 @@ pub fn write_disk_need(project: &str, grown_mb: u64) {
     write_shared(&need_file(&format!("{project}.disk")), &format!("{keep}\n"));
 }
 
+/// The room a project's in-ceiling RAM disk had left after its last successful build (runner's
+/// `ram-disk-free-mb`), kept beside its need. The LATEST value, never a maximum: it is a bound, not a need.
+pub fn read_disk_free(project: &str) -> Option<u64> {
+    std::fs::read_to_string(need_file(&format!("{project}.free"))).ok()?.trim().parse().ok()
+}
+
+pub fn write_disk_free(project: &str, free_mb: u64) {
+    write_shared(&need_file(&format!("{project}.free")), &format!("{free_mb}\n"));
+}
+
+/// The need a build of `project` asks the door NOW: the stored need, its RAM disk bounded by the room that disk
+/// has left (`forge_decide::bounded_by_disk`). ⚠️ Every ADMISSION reads this; the stored need (read_need) is
+/// only for measuring and growing it, never lowered by the bound.
+pub fn need_now(project: &str) -> Option<forge_decide::Need> {
+    read_need(project).map(|n| forge_decide::bounded_by_disk(n, read_disk_free(project)))
+}
+
 /// A project's need on THIS machine, as its last lone build left it: "<per job MB> <whole build MB> <in-ceiling RAM disk MB>".
 pub fn read_need(project: &str) -> Option<forge_decide::Need> {
     let text = std::fs::read_to_string(need_file(project)).ok()?;

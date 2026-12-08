@@ -61,7 +61,11 @@ changing its clause in the same commit.
   counted inside its own ceiling). After a successful build the report IS the measure: never `took / jobs`,
   which holds that disk (a 12-core machine built on one job). The disk is reserved ONCE per build, in the
   ceiling's floor and before the jobs share the room; the first report replaces a per-job need measured
-  without one. An unknown key or a non-number refuses the whole report, said, measured without it. Tests:
+  without one. `ram-disk-free-mb` = the room that disk has left once the build is over (its size cap minus what
+  it holds), kept as the LATEST value: every admission asks at most that room for the disk (`bounded_by_disk`),
+  the stored need never lowered by it. An unknown key or a non-number refuses the whole report, said, measured
+  without it. Tests:
+  `forge-decide::a_ram_disk_never_asks_more_than_the_room_it_has_left`,
   `door::a_runner_report_sets_one_jobs_cost_and_its_ram_disk`,
   `forge-decide::an_in_ceiling_ram_disk_is_paid_once_never_per_job`,
   `forge-decide::a_runner_report_measures_what_forge_cannot_see`.
