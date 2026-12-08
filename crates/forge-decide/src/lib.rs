@@ -289,6 +289,13 @@ pub fn beside_mb(ram_target: bool, measured_disk_mb: Option<u64>) -> u64 {
     measured_disk_mb.map_or(UNMEASURED_DISK_MB, |d| d.saturating_mul(2).max(CEILING_FLOOR_MB))
 }
 
+/// Ask the arbiter again after the door refused and make-room ran? Only when make-room is declared (it may have
+/// freed memory the first count could not see, a stopped VM) and only ONCE per build (`already`): a second ask
+/// would loop with `fewer_jobs`.
+pub fn readmit_after_room(already: bool, make_room: bool) -> bool {
+    make_room && !already
+}
+
 /// The jobs to ask for when the door still refuses after make-room: the MOST below `jobs` that `fits` (the door
 /// would grant that many now), 1 when none does (then the build waits at the door: a lone one-job build is the
 /// least it can be), `None` at one job.
@@ -469,6 +476,15 @@ mod tests {
         let l = super::door_refused(r, true);
         assert!(l.starts_with(r) && l.contains("make-room, then waiting") && l.contains("place stays held"), "{l}");
         assert!(super::door_refused(r, false).contains("no make-room declared"));
+    }
+
+    #[test]
+    fn make_room_is_followed_by_one_new_count_of_the_jobs() {
+        // 08/12/2026: 4 jobs counted beside a running VM, make-room stopped it, the 4 were kept (55.0 s).
+        assert!(super::readmit_after_room(false, true));
+        // Once only, and only when make-room may have freed something.
+        assert!(!super::readmit_after_room(true, true));
+        assert!(!super::readmit_after_room(false, false));
     }
 
     #[test]

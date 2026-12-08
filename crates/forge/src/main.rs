@@ -394,6 +394,8 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
     let first = Instant::now();
     // One TURN per admission: a build that gives way under memory pressure starts again once admitted
     // (cargo keeps what it compiled: nothing is lost but the crates in flight).
+    // Asked the arbiter again once make-room freed memory (see the door's refusal below): once per build.
+    let mut readmitted = false;
     let code = loop {
         let mut env = vec![("TEMP", tmp.clone()), ("TMP", tmp.clone()), ("TMPDIR", tmp.clone()), ("CARGO_TARGET_DIR", target.to_string_lossy().into_owned())];
         // ⚠️ The jobs the ARBITER gave, handed down (WSLENV under Windows): never cargo's default of every core.
@@ -429,6 +431,21 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 // The door grants anything between min and max: MIN is what must fit.
                 let fits = |a: &Admitted| forge_os::door_fits(a.ceiling.0.saturating_add(beside));
                 make_room_while(s, &work, &|| !fits(&adm));
+                // ⚠️ make-room may have freed far more than the refused part (a stopped VM gives its whole memory):
+                // the jobs were counted BEFORE it, so the arbiter is asked again, ONCE (never a loop with the halving
+                // below). 08/12/2026: 4 jobs counted beside a running VM, VM stopped, 4 kept: 55.0 s.
+                if forge_decide::readmit_after_room(readmitted, !s.make_room.is_empty()) {
+                    readmitted = true;
+                    drop(adm);
+                    adm = match admission(&s.lock, Some(&s.name), s.floor_ram_mb, &target, u32::MAX) {
+                        Ok(a) => a,
+                        Err(e) => {
+                            say(&e);
+                            return REFUSED;
+                        }
+                    };
+                    continue;
+                }
                 // ⚠️ Still refused with nothing to wait for: fewer jobs, a smaller reservation, NEVER an endless wait
                 // (07/12/2026: 12 jobs, 6956 MB, the door could grant 6906; the test run waited until the bench cut it).
                 if !fits(&adm) {
