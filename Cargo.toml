@@ -12,7 +12,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-admit = { git = "https://github.com/zenonlab/admit", rev = "c8635ee2dc88e773beab188c9083dbbd6d267296" }
+admit = { git = "https://github.com/zenonlab/admit", rev = "3dc67ebb494d2da18008dc93f9db4756bb41d22d" }
 forge-config = { path = "crates/forge-config" }
 forge-decide = { path = "crates/forge-decide" }
 forge-os = { path = "crates/forge-os" }
