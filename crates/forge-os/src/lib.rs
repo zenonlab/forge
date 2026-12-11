@@ -78,8 +78,7 @@ pub fn lock(name: &str) -> Result<MachineLock, String> {
 
 #[cfg(unix)]
 fn unix_lock_path(name: &str) -> PathBuf {
-    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
-    PathBuf::from(format!("/tmp/forge-{safe}.lock"))
+    PathBuf::from(format!("/tmp/forge-{}.lock", file_stem(name)))
 }
 
 /// The lock file, shared by EVERY user of the machine: opened for READING when it exists (flock works on a
@@ -107,6 +106,12 @@ pub fn place_name(lock: &str, i: usize) -> String {
     format!("{lock}-slot-{i}")
 }
 
+/// A name made safe for a machine-wide file: ASCII letters, digits and `-` kept, anything else `_` (a path
+/// separator or a space in a project name never escapes the shared folder). The ONE sanitizer of forge-os.
+fn file_stem(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect()
+}
+
 /// How many places: one per logical core (a build gets at least one job; more builds than cores = slower).
 pub fn places() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
@@ -115,7 +120,7 @@ pub fn places() -> usize {
 /// A small machine-wide file, shared by EVERY user: `/tmp` on Unix, the user's temp folder on Windows (the
 /// mutexes are per session there too, `Local\`). Space: one file per place and one per project, a few bytes.
 fn shared_file(stem: &str) -> PathBuf {
-    let safe: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    let safe = file_stem(stem);
     #[cfg(unix)]
     let dir = PathBuf::from("/tmp");
     #[cfg(windows)]
@@ -1026,6 +1031,16 @@ mod win {
             super::watch_end(c.id(), Some(0), move || tx.send(()).expect("send"));
             rx.recv_timeout(Duration::from_secs(5)).expect("a gone (or reused) pid is reported ended at once");
         }
+    }
+}
+
+#[cfg(test)]
+mod names {
+    /// Sabotage (seen blind by assay, 2026-12-11): `c == '-'` swapped, a project `my-app` became `my_app`.
+    #[test]
+    fn a_shared_file_keeps_letters_digits_and_dashes_only() {
+        assert_eq!(super::file_stem("my-app 2/../x"), "my-app_2____x");
+        assert!(super::shared_file("my-app").ends_with("forge-my-app"));
     }
 }
 

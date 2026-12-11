@@ -85,19 +85,12 @@ fn write_new(path: &Path, text: &str, done: &mut Vec<String>) -> Result<(), Stri
 }
 
 fn install(args: &[String]) -> Result<i32, String> {
-    let public = match (args.iter().any(|a| a == "--public"), args.iter().any(|a| a == "--private")) {
-        (true, false) => true,
-        (false, true) => false,
-        _ => return Err("REFUSED: say --public or --private (a public project carries every gate and English commits)".into()),
-    };
-    let build = match args.iter().position(|a| a == "--build-own") {
-        Some(i) => Build::Own(args.get(i + 1).cloned().filter(|r| !r.trim().is_empty()).ok_or("REFUSED: --build-own needs its reason (which script, and when it moves to forge)")?),
-        None => Build::Forge,
-    };
+    let public = stack_plan::visibility(args)?;
+    let build = stack_plan::install_build(args)?;
     let root = repo_root()?;
     let name = stack_plan::project_name(&root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     let mut done = Vec::new();
-    if build == Build::Forge && !root.join("forge.conf").exists() {
+    if stack_plan::writes_forge_conf(&build, root.join("forge.conf").exists()) {
         let w = workdir(&root).ok_or_else(|| format!("REFUSED: no Cargo.toml in {} nor in a sub-folder: not a Rust project", root.display()))?;
         write_new(&root.join("forge.conf"), &format!("# Read by forge (one compile door for every Rust project); where builds live is the machine's own file.\nname {name}\nworkdir {w}\n"), &mut done)?;
     }
@@ -112,6 +105,15 @@ fn install(args: &[String]) -> Result<i32, String> {
             }
         }
         write_new(&root.join("stack.conf"), &stack_plan::initial_conf(public, &dirty, &build), &mut done)?;
+    }
+    // The bench (assay C29): written by assay from its ONE template, never copied from a sibling project.
+    if !root.join("assay.conf").exists() {
+        let o = Command::new("assay").arg("init").current_dir(&root).stdin(Stdio::null()).output().map_err(|e| format!("REFUSED: assay not on PATH ({e})"))?;
+        let said = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        if !o.status.success() {
+            return Err(format!("REFUSED: assay init: {said}"));
+        }
+        done.push(said);
     }
     let hooks = match hooks_dir(&root) {
         Some(d) => d,
@@ -143,7 +145,10 @@ fn install(args: &[String]) -> Result<i32, String> {
 
 fn check() -> Result<i32, String> {
     let root = repo_root()?;
-    let missing = missing_at(&root, true);
+    let (missing, notes) = missing_at(&root);
+    for n in &notes {
+        say(n);
+    }
     if missing.is_empty() {
         say(&format!("{}: the stack is complete and green", root.display()));
         return Ok(0);
@@ -155,9 +160,11 @@ fn check() -> Result<i32, String> {
 }
 
 /// What the repository at `root` misses (empty = complete and green); `tell` prints its declared notes.
-fn missing_at(root: &Path, tell: bool) -> Vec<String> {
+/// What the stack of `root` lacks, and the declared choices worth saying (`stack check` prints them, the fleet
+/// does not): returned, never printed here, so one walk serves both callers.
+fn missing_at(root: &Path) -> (Vec<String>, Vec<String>) {
     let root = root.to_path_buf();
-    let say = |s: &str| if tell { say(s) };
+    let mut notes: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     let conf: Option<StackConf> = match std::fs::read_to_string(root.join("stack.conf")) {
         Err(_) => {
@@ -179,7 +186,7 @@ fn missing_at(root: &Path, tell: bool) -> Vec<String> {
                 Ok(o) => missing.push(format!("forge.conf: {}", String::from_utf8_lossy(&o.stderr).trim())),
                 Err(e) => missing.push(format!("forge not on PATH ({e})")),
             },
-            Build::Own(r) => say(&format!("builds through its own script (declared): {r}")),
+            Build::Own(r) => notes.push(format!("builds through its own script (declared): {r}")),
         }
         let o = Command::new("assay").arg("gates").args(stack_plan::gate_args(c)).current_dir(&root).stdin(Stdio::null()).output();
         match o {
@@ -188,8 +195,11 @@ fn missing_at(root: &Path, tell: bool) -> Vec<String> {
             Err(e) => missing.push(format!("assay not on PATH ({e})")),
         }
         if !c.skipped.is_empty() {
-            say(&format!("gates NOT carried (declared): {} # {}", c.skipped.join(", "), c.skipped_reason.as_deref().unwrap_or("")));
+            notes.push(format!("gates NOT carried (declared): {} # {}", c.skipped.join(", "), c.skipped_reason.as_deref().unwrap_or("")));
         }
+    }
+    if !root.join("assay.conf").exists() {
+        missing.push(stack_plan::BENCH_MISSING.into());
     }
     match hooks_dir(&root) {
         None => missing.push("core.hooksPath unset (the hooks never run)".into()),
@@ -205,7 +215,7 @@ fn missing_at(root: &Path, tell: bool) -> Vec<String> {
     if stack_plan::attributes_with(std::fs::read_to_string(root.join(".gitattributes")).ok().as_deref()).is_some() {
         missing.push(format!(".gitattributes lacks `{}`", stack_plan::ATTRIBUTES_LINE));
     }
-    missing
+    (missing, notes)
 }
 
 /// `stack fleet [--exceptions <file>] <folder>...`: every direct child of the folders that is a git
@@ -244,7 +254,7 @@ fn fleet(args: &[String]) -> Result<i32, String> {
         }
     }
     let found: Vec<(String, Vec<String>)> = std::thread::scope(|s| {
-        let running: Vec<_> = repos.iter().map(|(n, p)| (n.clone(), s.spawn(move || missing_at(p, false)))).collect();
+        let running: Vec<_> = repos.iter().map(|(n, p)| (n.clone(), s.spawn(move || missing_at(p).0))).collect();
         running.into_iter().map(|(n, h)| (n, h.join().unwrap_or_else(|_| vec!["the check panicked".into()]))).collect()
     });
     let (red, excepted) = stack_plan::fleet_verdict(&found, &exceptions);
@@ -267,6 +277,11 @@ fn hook(args: &[String]) -> Result<i32, String> {
     let root = repo_root()?;
     let c = conf_at(&root)?;
     match args.first().map(String::as_str) {
+        // A repository without its bench is never mutation-proven: its commits are refused (assay C29).
+        Some("pre-commit") if !root.join("assay.conf").exists() => {
+            say(stack_plan::BENCH_MISSING);
+            Ok(1)
+        }
         Some("pre-commit") => Ok(if gates_pass(&root, &c)? { 0 } else { 1 }),
         Some("commit-msg") => {
             let file = args.get(1).ok_or("REFUSED: commit-msg needs the message file")?;

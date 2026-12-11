@@ -779,3 +779,15 @@ mod caller_guard {
         if w < a { Ok(()) } else { Err("caller watch armed after the first wait".into()) }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::BUILDING;
+
+    /// A caller that ends while forge waits for its place ends forge (`caller_ended`): that holds only if
+    /// nothing counts as building before `forge_os::start`. Sabotage (seen blind by assay, 2026-12-11): `true`.
+    #[test]
+    fn nothing_builds_before_the_build_starts() {
+        assert!(!BUILDING.load(std::sync::atomic::Ordering::SeqCst));
+    }
+}

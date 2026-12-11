@@ -291,9 +291,63 @@ pub fn fleet_verdict(found: &[(String, Vec<String>)], exceptions: &[FleetExcepti
     (red, excepted)
 }
 
+/// What `stack check` and the pre-commit say when a repository has no `assay.conf`: no bench means no test
+/// selection and no mutation proof, so a commit there is never proven (2026-12-11: five Rust repositories).
+pub const BENCH_MISSING: &str = "assay.conf (the bench: no test selection, no mutation proof; run: assay init)";
+
+/// `stack install`'s visibility: `--public` (every gate, English commits) or `--private`, exactly one of them.
+pub fn visibility(args: &[String]) -> Result<bool, String> {
+    match (args.iter().any(|a| a == "--public"), args.iter().any(|a| a == "--private")) {
+        (true, false) => Ok(true),
+        (false, true) => Ok(false),
+        _ => Err("REFUSED: say --public or --private (a public project carries every gate and English commits)".into()),
+    }
+}
+
+/// `stack install`'s build: `--build-own <reason>` (its own script, reason required) or forge.
+pub fn install_build(args: &[String]) -> Result<Build, String> {
+    match args.iter().position(|a| a == "--build-own") {
+        Some(i) => Ok(Build::Own(args.get(i + 1).cloned().filter(|r| !r.trim().is_empty()).ok_or("REFUSED: --build-own needs its reason (which script, and when it moves to forge)")?)),
+        None => Ok(Build::Forge),
+    }
+}
+
+/// `stack install` writes `forge.conf` only for a project forge builds that has none yet (never over one).
+pub fn writes_forge_conf(build: &Build, has_forge_conf: bool) -> bool {
+    *build == Build::Forge && !has_forge_conf
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sabotage (seen blind by assay, 2026-12-11): `build == Build::Forge` swapped, an own build got a forge.conf.
+    #[test]
+    fn forge_conf_is_written_once_and_only_for_a_forge_build() {
+        assert!(writes_forge_conf(&Build::Forge, false));
+        assert!(!writes_forge_conf(&Build::Forge, true), "never over an existing one");
+        assert!(!writes_forge_conf(&Build::Own("make.sh".into()), false), "its own script builds it");
+    }
+
+    /// Sabotage (seen blind by assay, 2026-12-11): `a == "--build-own"` swapped, an own build read as forge.
+    #[test]
+    fn install_builds_by_forge_unless_its_own_script_says_why() {
+        let a = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(install_build(&a(&["--private"])), Ok(Build::Forge));
+        assert_eq!(install_build(&a(&["--private", "--build-own", "make.sh until forge"])), Ok(Build::Own("make.sh until forge".into())));
+        assert!(install_build(&a(&["--build-own", " "])).is_err());
+        assert!(install_build(&a(&["--build-own"])).is_err());
+    }
+
+    /// Sabotage (seen blind by assay, 2026-12-11): `a == "--public"` swapped, `--public` read as private.
+    #[test]
+    fn install_says_public_or_private_never_both_nor_none() {
+        let a = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(visibility(&a(&["--public"])), Ok(true));
+        assert_eq!(visibility(&a(&["--build-own", "x", "--private"])), Ok(false));
+        assert!(visibility(&a(&["--public", "--private"])).is_err());
+        assert!(visibility(&a(&[])).is_err());
+    }
 
     #[test]
     fn fleet_exceptions_are_typed_reasoned_and_unique() {
