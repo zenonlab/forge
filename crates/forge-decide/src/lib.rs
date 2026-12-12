@@ -286,6 +286,29 @@ pub fn measured_need(known: Option<Need>, measured: Need) -> Need {
     }
 }
 
+/// The need to store after a SUCCESSFUL build, and whether it is PROVISIONAL (measured crowded), or None to keep
+/// what is stored. A crowded build counts the others' memory as its own: written only when nothing is known, and
+/// then PROVISIONAL. ⚠️ The first LONE success REPLACES a provisional need (never `measured_need`'s maximum):
+/// 12/12/2026, pw-mcp-proxy's first build ran beside four others and stored 18 572 MB a job; kept as a floor, the
+/// door refused every later build of a 200 MB crate, forever.
+pub fn next_need(known: Option<Need>, known_provisional: bool, measured: Need, crowded: bool) -> Option<(Need, bool)> {
+    match (crowded, known) {
+        (true, Some(_)) => None,
+        (true, None) => Some((measured, true)),
+        (false, Some(_)) if known_provisional => Some((measured, false)),
+        (false, k) => Some((measured_need(k, measured), false)),
+    }
+}
+
+/// The need the door ADMITS with: a provisional (crowded) need is no measure, so the build runs as an unmeasured
+/// one (alone, `None`); otherwise the stored need bounded by its RAM disk's room (`bounded_by_disk`).
+pub fn admitted_need(stored: Option<Need>, provisional: bool, disk_free_mb: Option<u64>) -> Option<Need> {
+    if provisional {
+        return None;
+    }
+    stored.map(|n| bounded_by_disk(n, disk_free_mb))
+}
+
 /// What a RUNNER measured where forge cannot see (a WSL runner's rustc and tmpfs live in the Linux VM): the file
 /// named by `FORGE_REPORT`, one `key MB` a line. `process-peak-mb` = its biggest single process (one job's cost),
 /// `ram-disk-mb` = what the build wrote to a RAM disk counted in its own ceiling.
@@ -494,6 +517,20 @@ mod ceiling_tests {
         // The build's disk is in its own ceiling (a WSL tmpfs): R: holds only what it measured, no phantom floor.
         assert_eq!(beside_mb(true, Some(7), true), 14);
         assert_eq!(beside_mb(true, None, true), UNMEASURED_DISK_MB, "never measured: prudent");
+    }
+
+    #[test]
+    fn a_crowded_need_is_provisional_and_the_first_lone_build_replaces_it() {
+        let crowded = Need { per_job_mb: 18_572, whole_mb: 18_572, inside_mb: 0 };
+        let lone = Need { per_job_mb: 200, whole_mb: 900, inside_mb: 0 };
+        assert_eq!(next_need(None, false, crowded, true), Some((crowded, true)), "nothing known: kept, provisional");
+        assert_eq!(next_need(Some(lone), false, crowded, true), None, "a known need is never touched by a crowded build");
+        assert_eq!(next_need(Some(crowded), true, lone, false), Some((lone, false)), "the lone build replaces it");
+        let grown = Need { per_job_mb: 300, whole_mb: 1_024, inside_mb: 0 };
+        assert_eq!(next_need(Some(grown), false, lone, false), Some((grown, false)), "a lone need still never goes down");
+        assert_eq!(next_need(None, false, lone, false), Some((lone, false)));
+        assert_eq!(admitted_need(Some(crowded), true, None), None, "a provisional need is admitted as unmeasured: alone");
+        assert_eq!(admitted_need(Some(lone), false, None), Some(lone));
     }
 
     #[test]

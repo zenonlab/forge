@@ -165,6 +165,39 @@ pub fn parse(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<String>)
     })
 }
 
+/// The name a LINKED git worktree builds under: `{name}-wt-{folder}`, the folder's characters outside
+/// `[A-Za-z0-9_-]` turned to `_`. WARNING: two checkouts of one repository MUST never share a build folder:
+/// cargo then hands one checkout test binaries built from the other's sources (measured 2026-12-12: a
+/// mutation bench ran 3 stale tests instead of 6 and called three guarded hunks blind). The main checkout
+/// keeps the bare name (its build folder survives); `FORGE_NAME` still wins for one run.
+pub fn worktree_name(name: &str, folder: &str) -> String {
+    let folder: String = folder.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    format!("{name}-wt-{folder}")
+}
+
+/// The folder of the LINKED worktree `dir` lies in, None in a main checkout or outside git. `git_entry(a)` says
+/// what `a/.git` is: None absent, Some(true) a FILE (a linked worktree), Some(false) a folder (the main checkout).
+/// The NEAREST `.git` decides: a repository nested inside a worktree is its own checkout.
+pub fn linked_worktree(dir: &std::path::Path, git_entry: &dyn Fn(&std::path::Path) -> Option<bool>) -> Option<String> {
+    let (at, is_file) = dir.ancestors().find_map(|a| git_entry(a).map(|f| (a, f)))?;
+    if is_file { at.file_name().map(|n| n.to_string_lossy().into_owned()) } else { None }
+}
+
+/// The name a checkout builds under when it is not its project's bare name: a linked worktree's own name, unless
+/// `FORGE_NAME` (non-empty) is set, which wins as for every key (`parse` already applied it).
+pub fn checkout_name(name: &str, linked: Option<&str>, env_name: Option<&str>) -> Option<String> {
+    if env_name.is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
+    linked.map(|folder| worktree_name(name, folder))
+}
+
+/// `parse` with the project's name replaced by `name` (a linked worktree's own), every other key as `env` says.
+pub fn parse_named(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<String>, name: &str) -> Result<Settings, String> {
+    let key = env_key("name");
+    parse(project, machine, &|k| if k == key { Some(name.to_string()) } else { env(k) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,5 +297,32 @@ mod tests {
         assert_eq!((s.target.as_str(), s.workdir.as_str(), s.budget_s), ("R:\\cargo-target\\abc", "rs", 90));
         assert!(parse("name a/b\nworkdir .\n", machine, &no_env).unwrap_err().contains("names a folder"));
         assert!(parse("workdir .\n", machine, &no_env).unwrap_err().contains("\"name\" missing"));
+    }
+
+    #[test]
+    fn a_linked_worktree_builds_in_its_own_folder() {
+        assert_eq!(worktree_name("p", "p-lot-c"), "p-wt-p-lot-c");
+        assert_eq!(worktree_name("p", "a b.\u{e9}"), "p-wt-a_b__");
+        let machine = "target R:\\cargo-target\\{name}\n";
+        let env = |k: &str| (k == "FORGE_NAME").then(|| worktree_name("p", "x"));
+        let full = format!("name p\nworkdir .\n{}", &FULL[FULL.find("temp").unwrap()..]);
+        assert_eq!(parse(&full, machine, &env).unwrap().target, "R:\\cargo-target\\p-wt-x");
+        use std::path::Path;
+        let tree = |a: &Path| match a.to_str() {
+            Some("/w/lot") => Some(true),
+            Some("/w/main") | Some("/w/lot/inner") => Some(false),
+            _ => None,
+        };
+        assert_eq!(linked_worktree(Path::new("/w/lot/rs/crate"), &tree).as_deref(), Some("lot"));
+        assert_eq!(linked_worktree(Path::new("/w/main/rs"), &tree), None);
+        assert_eq!(linked_worktree(Path::new("/w/lot/inner/x"), &tree), None, "the nearest .git decides");
+        assert_eq!(linked_worktree(Path::new("/elsewhere"), &tree), None);
+        assert_eq!(checkout_name("p", Some("lot"), None).as_deref(), Some("p-wt-lot"));
+        assert_eq!(checkout_name("p", Some("lot"), Some("")).as_deref(), Some("p-wt-lot"), "an empty FORGE_NAME is unset");
+        assert_eq!(checkout_name("p", Some("lot"), Some("mine")), None, "FORGE_NAME wins");
+        assert_eq!(checkout_name("p", None, None), None);
+        let budget = |k: &str| (k == "FORGE_BUDGET_S").then(|| "7".to_string());
+        let named = parse_named(&full, machine, &budget, "p-wt-lot").unwrap();
+        assert_eq!((named.name.as_str(), named.target.as_str(), named.budget_s), ("p-wt-lot", "R:\\cargo-target\\p-wt-lot", 7));
     }
 }

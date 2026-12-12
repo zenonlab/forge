@@ -222,10 +222,21 @@ fn load(args: &mut Vec<String>) -> Result<(PathBuf, Settings), String> {
     let (machine, absent) = machine_file()?;
     // ⚠️ A refusal on a missing key MUST name the absent machine file: on a new machine that file is the
     // real cause, and "forge.conf lacks ceiling-mb" alone sends the reader to the wrong file.
-    let s = forge_config::parse(&text, &machine, &|k| std::env::var(k).ok()).map_err(|e| match &absent {
+    let tell = |e: String| match &absent {
         Some(p) => format!("{e} [no machine file: write {p} (keys: README, Settings) or set FORGE_MACHINE_CONF]"),
         None => e,
-    })?;
+    };
+    let s = forge_config::parse(&text, &machine, &|k| std::env::var(k).ok()).map_err(tell)?;
+    // ⚠️ A linked git worktree (its `.git` is a FILE) builds under its own name, never its main checkout's
+    // (forge_config::worktree_name says why). The env name, when set, wins as for every key.
+    let git_entry = |a: &Path| { let g = a.join(".git"); g.exists().then(|| g.is_file()) };
+    let linked = conf.parent().and_then(|d| forge_config::linked_worktree(d, &git_entry));
+    let s = match forge_config::checkout_name(&s.name, linked.as_deref(), std::env::var("FORGE_NAME").ok().as_deref()) {
+        Some(own) => {
+            forge_config::parse_named(&text, &machine, &|k| std::env::var(k).ok(), &own).map_err(tell)?
+        }
+        None => s,
+    };
     Ok((conf, s))
 }
 
@@ -691,7 +702,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 };
                 let measured = forge_decide::measured_from(took, adm.jobs, forge_os::peak_process_mb(), whole, reported);
                 let known = forge_os::read_need(&s.name);
-                // A crowded build counts the others' memory as its own: kept only when nothing is known yet.
+                // A crowded build counts the others' memory as its own: kept only when nothing is known, PROVISIONAL (next_need).
                 // ⚠️ Only a build that SUCCEEDED measures: a refused or failed one ran a fraction of the work
                 // (measured 06/12/2026: a runner refused at once wrote "4 MB", every core would then be given).
                 // The RAM-disk growth, measured by the free space it took (never lowered: write_disk_need).
@@ -709,12 +720,12 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 }
                 if code == 0
                     && let Some(m) = measured
-                    && (!crowded || known.is_none())
+                    && let Some((need, provisional)) = forge_decide::next_need(known, forge_os::need_is_provisional(&s.name), m, crowded)
                 {
-                    let need = forge_decide::measured_need(known, m);
                     if Some(need) != known {
                         forge_os::write_need(&s.name, need);
                     }
+                    forge_os::set_need_provisional(&s.name, provisional);
                 }
                 break code;
             }

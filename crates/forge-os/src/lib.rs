@@ -184,11 +184,11 @@ pub fn write_disk_free(project: &str, free_mb: u64) {
     write_shared(&need_file(&format!("{project}.free")), &format!("{free_mb}\n"));
 }
 
-/// The need a build of `project` asks the door NOW: the stored need, its RAM disk bounded by the room that disk
-/// has left (`forge_decide::bounded_by_disk`). ⚠️ Every ADMISSION reads this; the stored need (read_need) is
+/// The need a build of `project` asks the door NOW: none while it is provisional (measured crowded: alone, as
+/// unmeasured), else the stored need, its RAM disk bounded by the room that disk has left (`forge_decide::admitted_need`). ⚠️ Every ADMISSION reads this; the stored need (read_need) is
 /// only for measuring and growing it, never lowered by the bound.
 pub fn need_now(project: &str) -> Option<forge_decide::Need> {
-    read_need(project).map(|n| forge_decide::bounded_by_disk(n, read_disk_free(project)))
+    forge_decide::admitted_need(read_need(project), need_is_provisional(project), read_disk_free(project))
 }
 
 /// A project's need on THIS machine, as its last lone build left it: "<per job MB> <whole build MB> <in-ceiling RAM disk MB>".
@@ -205,6 +205,20 @@ pub fn read_need(project: &str) -> Option<forge_decide::Need> {
 
 pub fn write_need(project: &str, need: forge_decide::Need) {
     write_shared(&need_file(project), &format!("{} {} {}\n", need.per_job_mb, need.whole_mb, need.inside_mb));
+}
+
+/// Whether the stored need was measured CROWDED (`forge_decide::next_need`): a marker file beside the need.
+pub fn need_is_provisional(project: &str) -> bool {
+    need_file(&format!("{project}.crowded")).is_file()
+}
+
+pub fn set_need_provisional(project: &str, provisional: bool) {
+    let f = need_file(&format!("{project}.crowded"));
+    if provisional {
+        write_shared(&f, "measured beside other builds: the next lone build replaces it\n");
+    } else {
+        let _ = std::fs::remove_file(f);
+    }
 }
 
 /// A place this build holds: released when dropped or when the process dies.
