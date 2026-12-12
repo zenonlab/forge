@@ -62,6 +62,33 @@ fn lock_name(tag: &str) -> String {
     format!("{}forge-door-{}-{tag}", if cfg!(windows) { "Local\\" } else { "" }, std::process::id())
 }
 
+/// `forge --install`: the new binary lands, the installed one goes aside, every old copy goes away,
+/// an unbuilt binary is refused by name (2026-12-10: 7 copies piled up in a release folder).
+#[test]
+fn install_puts_the_new_binary_in_and_leaves_no_old_copy() {
+    let d = scratch("install");
+    let target = d.join("target");
+    conf(&d, &target, &lock_name("install"), "");
+    let file = format!("tool{}", std::env::consts::EXE_SUFFIX);
+    let dest = d.join("release");
+    std::fs::create_dir_all(target.join("release")).unwrap();
+    std::fs::create_dir_all(&dest).unwrap();
+    let refused = forge(&d, &["--install", "tool", dest.to_str().unwrap()], &[]);
+    assert_eq!(refused.status.code(), Some(4), "{}", said(&refused));
+    assert!(said(&refused).contains("not built"), "{}", said(&refused));
+    std::fs::write(target.join("release").join(&file), "new").unwrap();
+    std::fs::write(dest.join(&file), "installed").unwrap();
+    let old = format!("tool.old-1{}", std::env::consts::EXE_SUFFIX);
+    std::fs::write(dest.join(&old), "older").unwrap();
+    std::fs::write(dest.join("keep.txt"), "x").unwrap();
+    let o = forge(&d, &["--install", "tool", dest.to_str().unwrap()], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert_eq!(std::fs::read_to_string(dest.join(&file)).unwrap(), "new");
+    let mut left: Vec<String> = std::fs::read_dir(&dest).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, vec!["keep.txt".to_string(), file.clone()]);
+}
+
 #[test]
 fn an_unmeasured_build_waits_for_the_running_one_and_the_kernel_wakes_it() {
     let d = scratch("wait");

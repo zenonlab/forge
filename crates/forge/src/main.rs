@@ -5,6 +5,7 @@
 //!   forge --status                     the project's settings, what the machine has left, idle projects
 //!   forge --print-target               the build directory alone (scripts run what they built from it)
 //!   forge --hold-lock                  holds the machine lock until stdin closes (a build forge does not start)
+//!   forge --install <binary> <folder>  copies the release binary in, the old one renamed aside, old copies removed
 //! Exit codes: cargo's own; 4 refused; 5 over the size ceiling; 6 over budget; 7 cut under a floor.
 //! This file only assembles: decisions in forge-decide, OS knowledge in forge-os, settings in forge-config.
 #![forbid(unsafe_code)]
@@ -42,6 +43,50 @@ fn caller_ended() {
 
 fn say(s: &str) {
     eprintln!("forge: {s}");
+}
+
+/// `forge --install <binary> <folder>`: copies `<target>/release/<binary>` (exe suffix of this OS) into
+/// `<folder>`, the installed one renamed aside first, then removes EVERY old copy the OS lets go of and
+/// says which it kept (held by a running process). Born 2026-12-10: 7 copies piled up in a release folder,
+/// each install was a hand rename. WARNING: never overwrite in place (Windows refuses a running exe).
+fn install(s: &Settings, binary: &str, folder: &Path) -> i32 {
+    let file = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
+    let built = Path::new(&s.target).join("release").join(&file);
+    if !built.is_file() {
+        say(&format!("--install: {} not built (forge build --release first)", built.display()));
+        return REFUSED;
+    }
+    if !folder.is_dir() {
+        say(&format!("--install: no folder {}", folder.display()));
+        return REFUSED;
+    }
+    let dest = folder.join(&file);
+    if dest.exists() {
+        let tag = format!("{}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), std::process::id());
+        if let Err(e) = std::fs::rename(&dest, folder.join(forge_decide::aside_name(&file, &tag))) {
+            say(&format!("--install: {} not renamed aside: {e}", dest.display()));
+            return REFUSED;
+        }
+    }
+    if let Err(e) = std::fs::copy(&built, &dest) {
+        say(&format!("--install: copy to {} failed: {e}", dest.display()));
+        return REFUSED;
+    }
+    let names: Vec<String> = std::fs::read_dir(folder)
+        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    let (mut removed, mut kept) = (0, Vec::new());
+    for old in forge_decide::old_copies(&file, &names) {
+        match std::fs::remove_file(folder.join(&old)) {
+            Ok(()) => removed += 1,
+            Err(e) => kept.push(format!("{old} ({e})")),
+        }
+    }
+    println!("forge: installed {}; {removed} old cop(ies) removed", dest.display());
+    if !kept.is_empty() {
+        println!("forge: kept, still held: {}", kept.join(", "));
+    }
+    0
 }
 
 fn find_conf(start: &Path) -> Option<PathBuf> {
@@ -747,6 +792,7 @@ fn main() {
                 println!("{}", s.target);
                 0
             }
+            Some("--install") if args.len() == 3 => install(&s, &args[1], Path::new(&args[2])),
             Some("--check") => {
                 println!("forge.conf read whole: OK ({})", conf.display());
                 0

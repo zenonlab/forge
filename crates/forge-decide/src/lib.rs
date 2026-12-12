@@ -435,6 +435,52 @@ pub const STAMP: &str = ".forge-last";
 /// File of the library cache holding the fingerprint it was written under.
 pub const CACHE_MARK: &str = ".forge-fingerprint";
 
+/// `forge --install`: the name the installed binary is renamed to before the new one is copied in
+/// (`<stem>.old-<tag><ext>`). WARNING: renaming aside is OBLIGATORY: Windows refuses to overwrite a
+/// running exe but lets it be renamed; a copy over it would fail half the time (a hook is running it).
+pub fn aside_name(file: &str, tag: &str) -> String {
+    let (stem, ext) = split_ext(file);
+    format!("{stem}.old-{tag}{ext}")
+}
+
+/// `forge --install`: which names of the destination folder are old copies of `file` (made by
+/// `aside_name`, or by hand under the same shape: `<stem>.old-<anything><ext>`). Every one is removed;
+/// the OS refuses the ones a process still holds (Windows), which are then kept and said, never guessed.
+pub fn old_copies(file: &str, names: &[String]) -> Vec<String> {
+    let (stem, ext) = split_ext(file);
+    let head = format!("{stem}.old-");
+    names
+        .iter()
+        .filter(|n| n.len() > head.len() + ext.len() && n.starts_with(&head) && n.ends_with(ext))
+        .cloned()
+        .collect()
+}
+
+fn split_ext(file: &str) -> (&str, &str) {
+    match file.rfind('.') {
+        Some(i) if i > 0 => (&file[..i], &file[i..]),
+        _ => (file, ""),
+    }
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::*;
+
+    #[test]
+    fn an_old_copy_is_the_binary_renamed_aside_and_nothing_else() {
+        assert_eq!(aside_name("sg.exe", "7"), "sg.old-7.exe");
+        assert_eq!(aside_name("sg", "7"), "sg.old-7");
+        let names: Vec<String> = ["sg.exe", "sg.old-7.exe", "sg.old-2026-12-11.exe", "sg.old-.exe", "sgx.old-1.exe", "sg.old-1.pdb", "other.old-1.exe"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(old_copies("sg.exe", &names), vec!["sg.old-7.exe", "sg.old-2026-12-11.exe"]);
+        let unix: Vec<String> = ["sg", "sg.old-7", "sg.old-1.exe"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(old_copies("sg", &unix), vec!["sg.old-7", "sg.old-1.exe"]);
+    }
+}
+
 #[cfg(test)]
 mod ceiling_tests {
     use super::*;
