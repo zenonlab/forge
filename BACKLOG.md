@@ -60,6 +60,11 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       in WSL (publication runs from Windows, so nothing uses the gap today).
 
 ## 0. Arbiter, still open (06/12)
+- [ ] A crowd forge does NOT see still becomes a need (12/12: ctxroute-policies, 1 job, asked 16 968 MB and was
+      refused, with no `crowded` marker: `next_need` judged the build alone). Probable cause, not measured: the build
+      ran beside an assay mutation bench whose builds forge did not count as neighbours. Remedy used by hand: the
+      marker `%TEMP%\forge-need-ctxroute-policies_crowded`. Fix: count every compiler process of the machine (not
+      only forge's own places) when judging « alone ». Test: a build measured beside a foreign `rustc` writes `crowded`.
 - [ ] A build with NOTHING to do still asks the memory door for its whole measured need (07/12 20:34 and 20:50: arch-config bench programme step, `build --bin coquille` already up to date from the rust step, asked 3 043 MB next to the bench VM, waited, cut at 120 s twice). Ask the door only for what cargo will really build: first `cargo build --message-format=json` freshness (or `-Z unstable-options --build-plan` if stable later), a fresh unit set = run without a reservation. Test: an up-to-date build passes with the door full.
 - [ ] A build waits SILENTLY at the memory door while HOLDING its forge place (07/12 16:22: `forge --conf arch-config/forge.conf
       build` printed « 9 job(s), beside 0 build(s) », then `admit::run(wait: true)` in `forge_os::start` waited behind
@@ -183,6 +188,9 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       seen by forge as an idle project named `debug`: evictable, harmless; the user variable stays.
 
 ## 5. stack follow-ups
+- [ ] `stack install` poses `* text=auto eol=lf`, not only `.githooks/* text eol=lf`, and `stack check` is red without
+      it (12/12: every commit printed LF->CRLF warnings; fixed by hand in safe-growth, ctxroute-policies, odoo-mcp,
+      still missing here in forge). Test: `stack check` on a repository without the line names it.
 - [x] forge public (operator's decision, 06/12): every gate, English commits, MIT; the hooks' install hint is
       `cargo install --git <URL> stack`; an older hook line is replaced in place, never doubled (test).
 - [x] One publishing door (06/12): `stack publish` (tree only, publishing identity, gates on tree and
