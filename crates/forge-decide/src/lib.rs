@@ -392,9 +392,11 @@ pub fn fewer_jobs(jobs: u32, fits: impl Fn(u32) -> bool) -> Option<u32> {
 /// The line a build says when the memory door refused what forge's own arithmetic admitted. ⚠️ NEVER silent:
 /// the wait that follows held a place for 18 min with no line (2026-12-07). It names the door's reason and what
 /// forge does next (make-room first when the project declares one), and that the place stays held meanwhile.
+/// ⚠️ NEVER the word `REFUSED` in it: this build goes on, and a bench reads that word as the CAUSE of a red
+/// (assay `red_lines`; 2026-12-13 a mutant that broke a test was reported « REFUSED … waiting at the door »).
 pub fn door_refused(refusal: &str, make_room: bool) -> String {
     let next = if make_room { "make-room, then waiting" } else { "no make-room declared: waiting" };
-    format!("{refusal} — {next} at the door (this build's place stays held)")
+    format!("not admitted yet ({}) — {next} at the door (this build's place stays held)", refusal.replace("REFUSED", "refused for now"))
 }
 
 /// "full avg10" of `/proc/pressure/memory` (kernel Documentation/accounting/psi.rst: lines `some ...` and
@@ -665,8 +667,15 @@ mod tests {
     fn a_door_refusal_is_said_with_what_comes_next() {
         let r = "REFUSED by the memory door: bench VM holds 2600 MB";
         let l = super::door_refused(r, true);
-        assert!(l.starts_with(r) && l.contains("make-room, then waiting") && l.contains("place stays held"), "{l}");
+        assert!(l.contains("bench VM holds 2600 MB") && l.contains("make-room, then waiting") && l.contains("place stays held"), "{l}");
         assert!(super::door_refused(r, false).contains("no make-room declared"));
+    }
+
+    /// 2026-12-13: a mutant that broke a test was reported « REFUSED … waiting at the door » by the bench.
+    #[test]
+    fn a_waiting_build_never_says_refused() {
+        let l = super::door_refused("REFUSED by the memory door: bench VM holds 2600 MB", false);
+        assert!(!l.contains("REFUSED") && l.starts_with("not admitted yet"), "{l}");
     }
 
     #[test]
