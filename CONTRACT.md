@@ -38,7 +38,9 @@ changing its clause in the same commit.
   through. Proven by every project's build (journal lines `cargo ... => <code>`).
 - F5. Over `budget-s`: cargo's own process tree is stopped (Windows `taskkill /T`, Unix its process
   group), "OVER BUDGET: cargo <args> ran past N s; its own process tree was stopped", 6. Never a wide
-  kill. Test: `door::over_budget_stops_cargo_and_exits_6_with_the_former_message`.
+  kill. Test: `door::over_budget_stops_cargo_and_exits_6_with_the_former_message`. Time spent waiting at
+  the memory door is never the build's: it is taken off the budget (`forge_decide::over_budget`, test
+  `a_wait_at_the_door_never_counts_in_the_budget`).
 - F6. A crossed floor evicts idle build directories under `evict-root`, least recently built first, never
   the project's own nor `tmp`, freed bytes counted before deletion; still crossed with nothing left =
   refused (4) before start, cut (7) during the build; a watch turn that evicted something never cuts.

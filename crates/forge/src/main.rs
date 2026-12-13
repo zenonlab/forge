@@ -451,6 +451,8 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
     let wsl_unit = wsl.as_ref().map(|(d, u)| format!("{d}/{u}.scope"));
     let budget = Duration::from_secs(s.budget_s);
     let first = Instant::now();
+    // Time spent waiting at the memory door: never the build's, taken off its budget (forge_decide::over_budget).
+    let mut waited = Duration::ZERO;
     // One TURN per admission: a build that gives way under memory pressure starts again once admitted
     // (cargo keeps what it compiled: nothing is lost but the crates in flight).
     // Asked the arbiter again once make-room freed memory (see the door's refusal below): once per build.
@@ -536,7 +538,10 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                         continue;
                     }
                 }
-                forge_os::start(&job, adm.ceiling, beside, s.priority, true, program, &args, &work, &env, wsl_unit.as_deref())
+                let at_door = Instant::now();
+                let r = forge_os::start(&job, adm.ceiling, beside, s.priority, true, program, &args, &work, &env, wsl_unit.as_deref());
+                waited += at_door.elapsed();
+                r
             }
             r => r,
         };
@@ -571,7 +576,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             journal(s, m);
         };
         let turn = loop {
-            let left = budget.saturating_sub(first.elapsed());
+            let left = budget.saturating_sub(first.elapsed().saturating_sub(waited));
             match rx.recv_timeout(left.min(WATCH_EVERY)) {
                 Ok(c) => break Ok(c),
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Ok(1),
@@ -579,7 +584,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             }
             // Linux reads the hit only while the scope lives: asked every watch turn (Windows keeps it).
             hit |= guard.hit_ceiling();
-            if first.elapsed() >= budget {
+            if forge_decide::over_budget(first.elapsed(), waited, budget) {
                 end(&mut guard, &format!("OVER BUDGET: cargo {} ran past {} s; its own process tree was stopped", cargo_args.join(" "), s.budget_s));
                 return OVER_BUDGET;
             }

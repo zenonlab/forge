@@ -247,6 +247,37 @@ fn eater() {
             }
         }
     }
+    // `hold:<MB>:<file>`: a job that matters more holds all the room but <MB> until `<file>.end` exists.
+    if let Ok(r) = std::env::var(ROLE)
+        && let Some((spare, mark)) = r.strip_prefix("hold:").and_then(|r| r.split_once(':'))
+    {
+        use forge_os::admit;
+        let want = admit::memory_left_mb().expect("memory left readable") - spare.parse::<u64>().unwrap();
+        let req = admit::Request { name: "held room", max_mb: want, min_mb: None, wait: true, windows_creation_flags: 0, beside_mb: 0, priority: 2, yields: false, wsl_unit: None };
+        let me = std::env::current_exe().unwrap();
+        match admit::run(&req, &me, |c| {
+            c.args(["--exact", "eater", "--quiet"]).env(ROLE, format!("held:{mark}"));
+        }) {
+            Ok(mut j) => std::process::exit(if j.wait().unwrap().success() { 0 } else { 1 }),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        }
+    }
+    // `held:<file>`: writes <file>, then ends once `<file>.end` exists (bounded: a test never hangs).
+    if let Ok(r) = std::env::var(ROLE)
+        && let Some(mark) = r.strip_prefix("held:")
+    {
+        std::fs::write(mark, "").unwrap();
+        for _ in 0..1500 {
+            if std::fs::metadata(format!("{mark}.end")).is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::process::exit(9);
+    }
     // `report:<text>`: the runner writes <text> (`;` = new line) where FORGE_REPORT says, then succeeds.
     if let Ok(r) = std::env::var(ROLE)
         && let Some(text) = r.strip_prefix("report:")
@@ -385,6 +416,44 @@ fn a_build_gives_way_to_a_more_important_job_and_starts_again_after_it() {
     let o = build.wait_with_output().unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     assert!(said(&o).contains("GAVE WAY: ai answer matters more"), "{}", said(&o));
+    let _ = std::fs::remove_file(forge_os::need_file(project(&lock)));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// 2026-12-13: a build with no room WAITS at the door (its wait reported to the caller that times it), then
+/// starts by itself once the room comes back, and ends well; never refused, never cut by its budget.
+#[test]
+fn a_build_with_no_room_waits_at_the_door_and_starts_when_the_room_comes_back() {
+    let d = scratch("waits");
+    let lock = lock_name("waits");
+    let me = std::env::current_exe().unwrap();
+    conf(&d, &d.join("target"), &lock, &format!("runner {} --exact --quiet", me.display()));
+    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 1_500, whole_mb: 1_500, inside_mb: 0 });
+    let machine = d.join("admit.conf");
+    std::fs::write(&machine, "floor-mb 0\n").unwrap();
+    let ledger = d.join("admit-ledger");
+    let (mark, report) = (d.join("held"), d.join("waits"));
+    let mut holder = Command::new(&me).args(["--exact", "eater", "--quiet"]).env(ROLE, format!("hold:1000:{}", mark.display())).env("ADMIT_LEDGER", &ledger).env("ADMIT_MACHINE_CONF", &machine).spawn().unwrap();
+    // Bounded wait for a file with something in it (the mark: being there is enough). A test never hangs.
+    let seen = |p: &Path, empty_ok: bool| {
+        for _ in 0..500 {
+            if std::fs::metadata(p).is_ok_and(|m| empty_ok || m.len() > 0) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    };
+    assert!(seen(&mark, true), "the holder never started");
+    let build = bare(&d).args(["eater"]).env("ADMIT_MACHINE_CONF", &machine).env("ADMIT_WAIT_REPORT", &report).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    assert!(seen(&report, false), "the build never waited at the door");
+    std::fs::write(format!("{}.end", mark.display()), "").unwrap();
+    assert_eq!(holder.wait().unwrap().code(), Some(0));
+    let o = build.wait_with_output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert!(said(&o).contains("not admitted yet"), "{}", said(&o));
+    let r = std::fs::read_to_string(&report).unwrap();
+    assert!(r.starts_with("wait ") && r.contains("\ndone "), "{r:?}");
     let _ = std::fs::remove_file(forge_os::need_file(project(&lock)));
     let _ = std::fs::remove_dir_all(&d);
 }

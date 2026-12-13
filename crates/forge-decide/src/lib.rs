@@ -379,6 +379,13 @@ pub fn readmit_after_room(already: bool, make_room: bool) -> bool {
     make_room && !already
 }
 
+/// Has the BUILD run past its budget? The time spent waiting at the memory door is not the build's: it is taken
+/// off. ⚠️ NEVER the wall clock alone: on 2026-12-13 a build waited 10 min for room, was admitted the moment
+/// memory came back, and was cut OVER BUDGET at once without compiling one crate.
+pub fn over_budget(elapsed: std::time::Duration, waited: std::time::Duration, budget: std::time::Duration) -> bool {
+    elapsed.saturating_sub(waited) >= budget
+}
+
 /// The jobs to ask for when the door still refuses after make-room: the MOST below `jobs` that `fits` (the door
 /// would grant that many now), 1 when none does (then the build waits at the door: a lone one-job build is the
 /// least it can be), `None` at one job.
@@ -676,6 +683,16 @@ mod tests {
     fn a_waiting_build_never_says_refused() {
         let l = super::door_refused("REFUSED by the memory door: bench VM holds 2600 MB", false);
         assert!(!l.contains("REFUSED") && l.starts_with("not admitted yet"), "{l}");
+    }
+
+    /// 2026-12-13: a build admitted after a 10 min wait at the door was cut OVER BUDGET before compiling anything.
+    #[test]
+    fn a_wait_at_the_door_never_counts_in_the_budget() {
+        let s = std::time::Duration::from_secs;
+        assert!(!super::over_budget(s(700), s(600), s(600)), "100 s of build for 600: within");
+        assert!(super::over_budget(s(1200), s(600), s(600)), "600 s of build: over");
+        assert!(super::over_budget(s(601), s(0), s(600)), "no wait: the wall clock is the build");
+        assert!(!super::over_budget(s(5), s(10), s(600)), "a wait longer than the clock never underflows");
     }
 
     #[test]
