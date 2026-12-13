@@ -93,7 +93,9 @@ the machine (held while cargo runs, freed on kill, shared between users); the CI
   a 2.5 GB eater started beside a build made it give way within 1.2 s, then it finished (code 0).
 - Floors are checked before cargo starts and every second while it runs. Under a floor forge first gives
   room back by evicting IDLE projects' build directories, least recently built first (the `.forge-last`
-  stamp), never its own, never `tmp`; a turn that evicted something never cuts. Then it runs `make-room`,
+  stamp), never its own, never `tmp`, never one a running build holds (each build keeps
+  `.forge-building` locked in its build directory; an evictor that cannot lock it deletes nothing, and any
+  other evictor of the machine must follow the same rule); a turn that evicted something never cuts. Then it runs `make-room`,
   measuring after each command; the first turn that made room never cuts (memory given back arrives in
   the next seconds). Only when nothing is left to give does it refuse (before start, 4) or stop ITS OWN
   cargo tree (7).
