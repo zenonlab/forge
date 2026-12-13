@@ -46,6 +46,10 @@ changing its clause in the same commit.
   refused (4) before start, cut (7) during the build; a watch turn that evicted something never cuts.
   Tests: `forge-decide::eviction_takes_the_oldest_idle_first_and_never_the_project_itself`,
   `door::eviction_takes_idle_projects_oldest_first_then_refuses_with_4`.
+- F6b. A build holds its build directory's `.forge-building` file LOCKED (kernel file lock) for its whole
+  life. An eviction locks that file first and keeps it while deleting, the file itself last; a lock it
+  cannot take means a build is running there: nothing is deleted. Any other evictor of the machine follows
+  the same rule. Test: `forge-os::eviction::a_directory_a_build_holds_is_never_evicted_and_an_idle_one_goes_whole`.
 - F7. A floor this OS cannot read is said once at start, never guessed. Test:
   `forge-decide::a_floor_is_crossed_only_when_watched_and_known`.
 - F8. A successful build over `ceiling-mb` (without `incremental`) = 5, the ceiling never raised by forge.

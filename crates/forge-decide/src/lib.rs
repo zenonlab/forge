@@ -464,6 +464,9 @@ pub fn measured_per_job(start_mb: u64, lowest_mb: u64, jobs: u32, alone: bool, k
 
 /// File written in a build directory after each build: its mtime is "last built" for eviction.
 pub const STAMP: &str = ".forge-last";
+/// File a build keeps LOCKED in its build directory for its whole life. ⚠️ Its name is read OUTSIDE forge (the
+/// Windows RAM disk service, `disque-ram-service.cs`, evicts only a directory whose marker it can lock): NEVER rename.
+pub const BUILDING: &str = ".forge-building";
 /// File of the library cache holding the fingerprint it was written under.
 pub const CACHE_MARK: &str = ".forge-fingerprint";
 

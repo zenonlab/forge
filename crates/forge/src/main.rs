@@ -267,7 +267,8 @@ fn evict_until_clear(s: &Settings, target: &Path) -> Vec<String> {
             break;
         }
         match forge_os::remove_tree(&root.join(&name)) {
-            Ok(b) => done.push(format!("evicted idle {name} ({} MB)", b / (1024 * 1024))),
+            Ok(Some(b)) => done.push(format!("evicted idle {name} ({} MB)", b / (1024 * 1024))),
+            Ok(None) => done.push(format!("kept {name}: a build holds it")),
             Err(e) => done.push(format!("could not evict {name}: {e}")),
         }
     }
@@ -402,6 +403,14 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         say(&format!("REFUSED: cannot create {} or {} ({e})", target.display(), temp.display()));
         return REFUSED;
     }
+    // ⚠️ Held for the WHOLE build (dropped at the end of this function): no evictor deletes this directory meanwhile.
+    let _building = match forge_os::hold_building(&target) {
+        Ok(b) => b,
+        Err(e) => {
+            say(&e);
+            return REFUSED;
+        }
+    };
     forge_os::on_caller_end(caller_ended);
     let mut adm = match admission(&s.lock, Some(&s.name), s.floor_ram_mb, &target, u32::MAX) {
         Ok(a) => a,

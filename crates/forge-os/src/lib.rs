@@ -654,11 +654,48 @@ pub fn copy_tree(from: &Path, to: &Path, skip: &dyn Fn(&str) -> bool) -> Result<
     Ok(n)
 }
 
-/// Removes a whole tree; returns the bytes it held (counted before, never re-read from the disk).
-pub fn remove_tree(p: &Path) -> Result<u64, String> {
+/// Evicts a build directory; returns the bytes it held (counted before, never re-read from the disk), or
+/// `Ok(None)` when a build holds its marker (`hold_building`): then NOTHING is deleted.
+pub fn remove_tree(p: &Path) -> Result<Option<u64>, String> {
+    let marker = p.join(forge_decide::BUILDING);
+    let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&marker).map_err(|e| format!("{} ({e})", marker.display()))?;
+    match held.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => return Err(format!("{} ({e})", marker.display())),
+    }
     let n = tree_bytes(p, &|_| false);
-    std::fs::remove_dir_all(p).map_err(|e| format!("{} ({e})", p.display()))?;
-    Ok(n)
+    let rd = std::fs::read_dir(p).map_err(|e| format!("{} ({e})", p.display()))?;
+    for e in rd.flatten() {
+        if e.file_name() == forge_decide::BUILDING {
+            continue;
+        }
+        let q = e.path();
+        let r = if e.file_type().map(|t| t.is_dir()).unwrap_or(false) { std::fs::remove_dir_all(&q) } else { std::fs::remove_file(&q) };
+        r.map_err(|e| format!("{} ({e})", q.display()))?;
+    }
+    // ⚠️ The marker goes LAST, after its lock is dropped: a build that started meanwhile waits on it (`hold_building`)
+    // and finds an empty directory it rebuilds, never a directory emptied under its feet.
+    drop(held);
+    let _ = std::fs::remove_file(&marker);
+    std::fs::remove_dir(p).map_err(|e| format!("{} ({e})", p.display()))?;
+    Ok(Some(n))
+}
+
+/// A build's hold on its build directory, kept for the build's whole life (dropped = released, also when forge dies:
+/// the KERNEL's file lock, never a pid file).
+pub struct Building {
+    _file: File,
+}
+
+/// Locks `dir`'s marker (`forge_decide::BUILDING`) for a build, WAITING for an evictor that holds it (the kernel
+/// wakes this thread). Every evictor (`remove_tree`, the Windows RAM disk service) only deletes a directory whose
+/// marker it could lock: a build in progress is NEVER evicted, by forge for another project or by anyone else.
+pub fn hold_building(dir: &Path) -> Result<Building, String> {
+    let marker = dir.join(forge_decide::BUILDING);
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&marker).map_err(|e| format!("REFUSED: {} ({e})", marker.display()))?;
+    f.lock().map_err(|e| format!("REFUSED: lock {} ({e})", marker.display()))?;
+    Ok(Building { _file: f })
 }
 
 /// `rustc -vV` (the toolchain is part of the library cache's fingerprint).
@@ -1045,6 +1082,30 @@ mod win {
             super::watch_end(c.id(), Some(0), move || tx.send(()).expect("send"));
             rx.recv_timeout(Duration::from_secs(5)).expect("a gone (or reused) pid is reported ended at once");
         }
+    }
+}
+
+#[cfg(test)]
+mod eviction {
+    /// A build directory whose marker a build holds is NEVER touched by an eviction; once released it goes whole.
+    /// Red on a sabotage: the lock not tried (a build's files deleted under it) or the marker kept behind.
+    #[test]
+    fn a_directory_a_build_holds_is_never_evicted_and_an_idle_one_goes_whole() {
+        let d = std::env::temp_dir().join(format!("forge-evict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("debug/deps")).unwrap();
+        std::fs::write(d.join("debug/deps/a.rlib"), [0u8; 1000]).unwrap();
+        let held = super::hold_building(&d).unwrap();
+        assert_eq!(super::remove_tree(&d), Ok(None), "a held directory was evicted");
+        assert!(d.join("debug/deps/a.rlib").exists(), "a held directory lost a file");
+        drop(held);
+        assert_eq!(super::remove_tree(&d), Ok(Some(1000)));
+        assert!(!d.exists(), "the marker or the directory was left behind");
+        // A directory left by a forge older than the marker (never held) is idle too, and goes whole.
+        std::fs::create_dir_all(d.join("debug")).unwrap();
+        std::fs::write(d.join("debug/b.rlib"), [0u8; 10]).unwrap();
+        assert_eq!(super::remove_tree(&d), Ok(Some(10)), "a directory without a marker was not evicted");
+        assert!(!d.exists());
     }
 }
 
