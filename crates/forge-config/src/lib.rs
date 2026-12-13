@@ -108,6 +108,15 @@ pub fn machine_lock(machine: &str, env: &dyn Fn(&str) -> Option<String>) -> Resu
     env(&env_key("lock")).filter(|v| !v.is_empty()).or_else(|| m.get("lock").cloned()).ok_or_else(|| "REFUSED: machine.conf: \"lock\" missing".to_string())
 }
 
+/// The project part of a machine-wide run (`forge --evict-idle`, called by the machine's memory watcher,
+/// outside any project): a name no project has and the current folder. Every other key is the machine's.
+pub const MACHINE_RUN: &str = "name machine\nworkdir .\n";
+
+/// The machine's settings alone (`forge --evict-idle`): the machine file read whole, as a build would read it.
+pub fn machine_settings(machine: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Settings, String> {
+    parse(MACHINE_RUN, machine, env)
+}
+
 /// Two layers, then the environment: the MACHINE file says where builds live on this machine (RAM disk,
 /// lock, floors), the PROJECT's `forge.conf` says what it builds (name, workdir, budget) and wins over the
 /// machine on any key it repeats; `FORGE_<KEY>` wins over both for one run. `{name}` in a value becomes the

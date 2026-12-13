@@ -50,6 +50,10 @@ changing its clause in the same commit.
   life. An eviction locks that file first and keeps it while deleting, the file itself last; a lock it
   cannot take means a build is running there: nothing is deleted. Any other evictor of the machine follows
   the same rule. Test: `forge-os::eviction::a_directory_a_build_holds_is_never_evicted_and_an_idle_one_goes_whole`.
+- F6c. `forge --evict-idle` is the machine's ONLY evictor outside a build (Windows service, Linux timer call it):
+  machine file alone (no forge.conf), floors clear = nothing touched, else idle directories oldest first,
+  never `tmp`, never a held one (F6b). What it did goes to stderr, « nothing to do » to stdout. Test:
+  `door::evict_idle_gives_room_back_with_no_build_and_never_touches_a_held_directory`.
 - F7. A floor this OS cannot read is said once at start, never guessed. Test:
   `forge-decide::a_floor_is_crossed_only_when_watched_and_known`.
 - F8. A successful build over `ceiling-mb` (without `incremental`) = 5, the ceiling never raised by forge.

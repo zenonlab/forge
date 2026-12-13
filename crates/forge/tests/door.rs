@@ -190,6 +190,43 @@ fn eviction_takes_idle_projects_oldest_first_then_refuses_with_4() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// `forge --evict-idle` (the machine's memory watcher, no build running, no forge.conf): floors clear =
+/// nothing touched; under a floor = idle directories go oldest first, never `tmp`, never one a build holds.
+#[test]
+fn evict_idle_gives_room_back_with_no_build_and_never_touches_a_held_directory() {
+    let d = scratch("evict-idle");
+    let root = d.join("builds");
+    for n in ["old", "held", "tmp"] {
+        std::fs::create_dir_all(root.join(n)).unwrap();
+        std::fs::write(root.join(n).join("blob"), vec![1u8; 1 << 20]).unwrap();
+    }
+    let machine = |floor: &str| {
+        let text = format!(
+            "target {}/{{name}}\ntemp {}\nlock {}\nbudget-s 40\nfloor-disk-mb {floor}\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root {}\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\n",
+            root.display(), d.join("tmp").display(), lock_name("evict-idle"), root.display()
+        );
+        std::fs::write(d.join("machine.conf"), text).unwrap();
+    };
+    let run = || bare(&d).arg("--evict-idle").env("FORGE_MACHINE_CONF", d.join("machine.conf")).output().unwrap();
+    machine("0");
+    let o = run();
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    let quiet = String::from_utf8_lossy(&o.stdout);
+    // Nothing to do goes to STDOUT (the Linux unit drops it: one line a minute), never to the journal (stderr).
+    assert!(quiet.contains("floors clear: nothing evicted") && said(&o).is_empty() && root.join("old").is_dir(), "{quiet}");
+    let building = forge_os::hold_building(&root.join("held")).unwrap();
+    machine("999999999");
+    let o = run();
+    let s = said(&o);
+    assert_eq!(o.status.code(), Some(0), "{s}");
+    assert!(s.contains("evicted idle old (1 MB)") && s.contains("kept held: a build holds it"), "{s}");
+    assert!(s.contains("nothing idle left to evict"), "{s}");
+    assert!(!root.join("old").exists(), "the idle directory goes whole");
+    assert!(root.join("held").join("blob").is_file() && root.join("tmp").join("blob").is_file(), "held and tmp untouched");
+    drop(building);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn over_budget_stops_cargo_and_exits_6_with_the_former_message() {
     let d = scratch("budget");

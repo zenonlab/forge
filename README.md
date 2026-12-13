@@ -8,6 +8,7 @@ what the others left on the RAM disk, so nobody could evict what sleeps, and eve
     forge test -q -p x               (build the tests first, in a separate call)
     forge --status                   settings, what the machine has left, the project's need, builds running
     forge --print-target             the build directory alone, for scripts that run what they built
+    forge --evict-idle               the machine watcher: idle build directories go while a floor is crossed
     forge --install <bin> <folder>   copies target/release/<bin> into <folder>: the installed one renamed aside,
                                      every old copy the OS lets go of removed, the held ones said
     forge --check                    the settings read whole

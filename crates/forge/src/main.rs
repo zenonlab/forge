@@ -275,6 +275,47 @@ fn evict_until_clear(s: &Settings, target: &Path) -> Vec<String> {
     done
 }
 
+/// (What it does goes to stderr, the journal; "nothing to do" to stdout, which a watcher drops.)
+/// `forge --evict-idle`: the machine's memory watcher (Windows: the disque-ram service; Linux: the
+/// forge-evict-idle unit) gives room back with NO build running, under the same rule a build follows:
+/// floors of the machine file, oldest idle first, never `tmp`, never a directory a build holds.
+/// ⚠️ This is the ONLY evictor outside a build: a watcher that deletes build directories itself would copy
+/// the lock rule and drift (13/12/2026: the service had its own copy, Linux had none).
+fn evict_idle() -> i32 {
+    let s = match machine_file().and_then(|(machine, absent)| match absent {
+        Some(p) => Err(format!("REFUSED: --evict-idle reads the machine file and there is none: write {p} or set FORGE_MACHINE_CONF")),
+        None => forge_config::machine_settings(&machine, &|k| std::env::var(k).ok()),
+    }) {
+        Ok(s) => s,
+        Err(e) => {
+            say(&e);
+            return REFUSED;
+        }
+    };
+    let Some(root) = s.evict_root.as_deref().map(PathBuf::from) else {
+        println!("evict-root none: this machine never evicts");
+        return 0;
+    };
+    if !root.is_dir() {
+        println!("no {}: nothing to evict", root.display());
+        return 0;
+    }
+    match forge_decide::crossed(forge_os::reading(&root), floors(&s)) {
+        None => {
+            println!("floors clear: nothing evicted");
+            return 0;
+        }
+        Some(c) => say(&format!("under a floor: {c}")),
+    }
+    for l in evict_until_clear(&s, &root) {
+        say(&l);
+    }
+    if let Some(c) = forge_decide::crossed(forge_os::reading(&root), floors(&s)) {
+        say(&format!("still under a floor ({c}): nothing idle left to evict"));
+    }
+    0
+}
+
 /// `make-room` commands in order, measuring after each: (any ran, floors clear at the end).
 fn make_room(s: &Settings, work: &Path, target: &Path) -> (bool, bool) {
     let f = floors(s);
@@ -804,6 +845,10 @@ fn main() {
     // Started by forge itself next to each build on Unix (forge_os::start), never by hand.
     if args.len() == 1 && args[0] == "--guard" {
         std::process::exit(forge_os::guard_main());
+    }
+    // Machine-wide, outside any project: never reads a forge.conf.
+    if args.len() == 1 && args[0] == "--evict-idle" {
+        std::process::exit(evict_idle());
     }
     let code = match load(&mut args) {
         Err(e) => {
