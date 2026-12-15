@@ -119,6 +119,11 @@ changing its clause in the same commit.
   `door::a_build_that_hits_its_memory_ceiling_grows_its_need_and_starts_again`,
   `door::a_runner_that_says_it_hit_its_ceiling_grows_its_need_and_starts_again`,
   `forge-os::door_guard::the_build_is_born_through_the_memory_door_only`.
+- F15b. The same door counts CORES (admit DESIGN.md section 10, never a second judge): a build declares 1 to its
+  jobs; the door writes what fits beside jobs as important in `ADMIT_CORES` AND `CARGO_BUILD_JOBS` (the door's
+  number wins over forge's). Cores held by such jobs: forge says « waiting for cores » and waits (never exit 4,
+  never make-room: nothing to free). A forge inside a door job (inherited `ADMIT_CORES`) gets its parent's cores.
+  Test: `door::a_build_declares_its_cores_waits_for_them_and_cargo_gets_the_doors_count`.
 - F16. A caller that ends while forge WAITS (machine lock, place or memory door) ends forge: exit 7 « CUT: the
   caller ended while this build waited », its place and door claim released by the kernel. A build already running
   is let finish (its incremental work is kept). Windows: the caller's process handle waited on by the kernel, a

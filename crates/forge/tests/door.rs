@@ -39,7 +39,7 @@ fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
 fn bare(dir: &Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_forge"));
     c.current_dir(dir).env("FORGE_MACHINE_CONF", dir.join("no-machine-file")).env("ADMIT_MACHINE_CONF", dir.join("no-admit-file")).env("ADMIT_LEDGER", dir.join("admit-ledger"));
-    for k in ["FORGE_TARGET", "FORGE_BUDGET_S", "FORGE_FLOOR_DISK_MB", "FORGE_EVICT_ROOT", "FORGE_LOCK", "WSLENV"] {
+    for k in ["FORGE_TARGET", "FORGE_BUDGET_S", "FORGE_FLOOR_DISK_MB", "FORGE_EVICT_ROOT", "FORGE_LOCK", "WSLENV", "ADMIT_CORES"] {
         c.env_remove(k);
     }
     c
@@ -272,7 +272,7 @@ fn eater() {
         use forge_os::admit;
         let left = admit::memory_left_mb().expect("memory left readable");
         let want = left - spare.parse::<u64>().unwrap();
-        let req = admit::Request { name: "ai answer", max_mb: want, min_mb: None, wait: true, windows_creation_flags: 0, beside_mb: 0, priority: 2, yields: false, wsl_unit: None };
+        let req = admit::Request { name: "ai answer", max_mb: want, wait: true, priority: 2, ..Default::default() };
         let me = std::env::current_exe().unwrap();
         match admit::run(&req, &me, |c| {
             c.args(["--exact", "eater", "--quiet"]).env(ROLE, "");
@@ -290,7 +290,7 @@ fn eater() {
     {
         use forge_os::admit;
         let want = admit::memory_left_mb().expect("memory left readable") - spare.parse::<u64>().unwrap();
-        let req = admit::Request { name: "held room", max_mb: want, min_mb: None, wait: true, windows_creation_flags: 0, beside_mb: 0, priority: 2, yields: false, wsl_unit: None };
+        let req = admit::Request { name: "held room", max_mb: want, wait: true, priority: 2, ..Default::default() };
         let me = std::env::current_exe().unwrap();
         match admit::run(&req, &me, |c| {
             c.args(["--exact", "eater", "--quiet"]).env(ROLE, format!("held:{mark}"));
@@ -301,6 +301,32 @@ fn eater() {
                 std::process::exit(2);
             }
         }
+    }
+    // `cores:<file>`: a job that matters more (rank 2) holds EVERY usable core until `<file>.end` exists.
+    if let Ok(r) = std::env::var(ROLE)
+        && let Some(mark) = r.strip_prefix("cores:")
+    {
+        use forge_os::admit;
+        let all = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+        let req = admit::Request { name: "held cores", max_mb: 64, priority: 2, cores: Some((all, all)), ..Default::default() };
+        let me = std::env::current_exe().unwrap();
+        match admit::run(&req, &me, |c| {
+            c.args(["--exact", "eater", "--quiet"]).env(ROLE, format!("held:{mark}"));
+        }) {
+            Ok(mut j) => std::process::exit(if j.wait().unwrap().success() { 0 } else { 1 }),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        }
+    }
+    // `cores-env:<file>`: the runner writes the cores the door gave it (ADMIT_CORES, CARGO_BUILD_JOBS) to <file>.
+    if let Ok(r) = std::env::var(ROLE)
+        && let Some(file) = r.strip_prefix("cores-env:")
+    {
+        let v = |k: &str| std::env::var(k).unwrap_or_default();
+        std::fs::write(file, format!("ADMIT_CORES={}\nCARGO_BUILD_JOBS={}\n", v("ADMIT_CORES"), v("CARGO_BUILD_JOBS"))).unwrap();
+        return;
     }
     // `held:<file>`: writes <file>, then ends once `<file>.end` exists (bounded: a test never hangs).
     if let Ok(r) = std::env::var(ROLE)
@@ -492,6 +518,54 @@ fn a_build_with_no_room_waits_at_the_door_and_starts_when_the_room_comes_back() 
     let r = std::fs::read_to_string(&report).unwrap();
     assert!(r.starts_with("wait ") && r.contains("\ndone "), "{r:?}");
     let _ = std::fs::remove_file(forge_os::need_file(project(&lock)));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Cores through the same door (admit DESIGN.md section 10): a build declares its jobs as cores, waits while a job that
+/// matters more holds them all (never a failure, never make-room), then starts with what the door gave in
+/// CARGO_BUILD_JOBS, the door's number, never forge's own.
+#[test]
+fn a_build_declares_its_cores_waits_for_them_and_cargo_gets_the_doors_count() {
+    let d = scratch("cores");
+    let lock = lock_name("cores");
+    let me = std::env::current_exe().unwrap();
+    conf(&d, &d.join("target"), &lock, &format!("runner {} --exact --quiet", me.display()));
+    // ONE run writes both variables. ⚠️ Never two runs compared: the first measures the project's need, so the
+    // second asks another job count (seen: 10, then 12).
+    let seen_env = d.join("cores-env");
+    let o = forge(&d, &["eater"], &[(ROLE, &format!("cores-env:{}", seen_env.display()))]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    let out = std::fs::read_to_string(&seen_env).expect("the runner never wrote its environment");
+    let var = |k: &str| out.lines().find_map(|l| l.strip_prefix(&format!("{k}=")).filter(|v| !v.is_empty()).map(str::to_string));
+    let given = var("ADMIT_CORES").expect("the build was given no cores");
+    assert!(given.parse::<u32>().is_ok_and(|n| n >= 1), "{given}");
+    assert_eq!(var("CARGO_BUILD_JOBS").as_deref(), Some(given.as_str()), "cargo must run the door's count");
+    // Every core held by a job that matters more: the build waits, then starts at the holder's end.
+    let mark = d.join("cores-held");
+    let ledger = d.join("admit-ledger");
+    let mut holder = Command::new(&me).args(["--exact", "eater", "--quiet"]).env(ROLE, format!("cores:{}", mark.display())).env("ADMIT_LEDGER", &ledger).env("ADMIT_MACHINE_CONF", d.join("no-admit-file")).env_remove("ADMIT_CORES").spawn().unwrap();
+    for _ in 0..500 {
+        if mark.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(mark.exists(), "the holder never started");
+    // The door's own wait report says the build is waiting: no guessed delay (a test never sleeps on a hope).
+    let report = d.join("cores-wait");
+    let build = bare(&d).args(["eater"]).env_remove(ROLE).env(forge_os::admit::WAIT_REPORT_VAR, &report).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    for _ in 0..500 {
+        if std::fs::metadata(&report).is_ok_and(|m| m.len() > 0) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(std::fs::metadata(&report).is_ok_and(|m| m.len() > 0), "the build never waited at the door for the held cores");
+    std::fs::write(format!("{}.end", mark.display()), "").unwrap();
+    assert_eq!(holder.wait().unwrap().code(), Some(0));
+    let o = build.wait_with_output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert!(said(&o).contains("waiting for cores"), "the build never waited for the held cores: {}", said(&o));
     let _ = std::fs::remove_dir_all(&d);
 }
 

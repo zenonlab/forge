@@ -409,6 +409,23 @@ pub const BUILD_JOB: &str = "forge ";
 /// The start of every refusal `start` makes when the memory door said no (the caller tells it from the rest).
 pub const DOOR_REFUSED: &str = "REFUSED by the memory door";
 
+/// What a build asks the door, THE ONE copy for every system (`start` adds only what one OS needs).
+/// - Memory: between `min_mb` and `max_mb`, plus `beside_mb` held beside it (RAM disk); rank `priority`.
+/// - ⚠️ `yields` ALWAYS: forge reads `Hold::asked_to_yield` each watch turn and starts again; a build that never
+///   yields makes the job the human waits for (rank 2) wait for nothing.
+/// - CORES (admit DESIGN.md section 10): 1 to `jobs`; the door writes what fits beside jobs as important in
+///   CARGO_BUILD_JOBS itself, after the caller's env (the door's number wins). ⚠️ Never a second core count kept by
+///   forge: one judge of the machine's cores.
+pub fn build_request(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority: u8, wait: bool, jobs: u32) -> admit::Request<'_> {
+    const JOBS_VARS: &[&str] = &["CARGO_BUILD_JOBS"];
+    admit::Request { name, max_mb, min_mb: Some(min_mb), wait, beside_mb, priority, yields: true, cores: Some((1, jobs.max(1))), cores_vars: JOBS_VARS, ..Default::default() }
+}
+
+/// The start of `start`'s answer when the door's CORES are held by jobs at least as important (admit DESIGN.md
+/// section 10): never a failure, the caller asks again WAITING. A build asks at least one core, so admit's other
+/// cores answer (a minimum above the machine) cannot reach forge.
+pub const DOOR_CORES_BUSY: &str = "cores held at the door";
+
 /// Would the door admit a job of `mb` now? An answer, never a promise (`admit::check` takes no lock).
 pub fn door_fits(mb: u64) -> bool {
     admit::check(mb).is_ok()
@@ -440,9 +457,11 @@ const GUARD_RELEASE: &[u8] = b"released\n";
 /// `wsl_unit` (Windows): `<distro>/<unit>` the build's memory lives in (forge_decide::wsl_scope), read by the door
 /// at each decision; `None` = counted whole.
 #[allow(clippy::too_many_arguments)]
-pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority: u8, wait: bool, program: &str, args: &[String], dir: &Path, env: &[(&str, String)], wsl_unit: Option<&str>) -> Result<(Child, TreeGuard), String> {
+pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority: u8, wait: bool, jobs: u32, program: &str, args: &[String], dir: &Path, env: &[(&str, String)], wsl_unit: Option<&str>) -> Result<(Child, TreeGuard), String> {
+    let req = build_request(name, (min_mb, max_mb), beside_mb, priority, wait, jobs);
     let refused = |e: admit::Error| match e {
         admit::Error::Refused(r) => format!("{DOOR_REFUSED}: {r}"),
+        admit::Error::Cores(r) => format!("{DOOR_CORES_BUSY}: {r}"),
         e => format!("REFUSED: cannot start {program} in {} through the memory door ({e})", dir.display()),
     };
     // ⚠️ Linux: the build is the kernel's FIRST victim on true memory exhaustion (oom_score_adj 1000, man 5 proc;
@@ -463,7 +482,6 @@ pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority:
         let group = tree.tree as i32;
         // A WSL unit only means something to a door started from Windows (admit refuses it elsewhere).
         let _ = wsl_unit;
-        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait, windows_creation_flags: 0, beside_mb, priority, yields: true, wsl_unit: None };
         let started = admit::run(&req, "nice", |c| {
             c.args(["-n", "19", program]).args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v))).process_group(group);
         });
@@ -485,7 +503,7 @@ pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority:
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
         // The door's job is nested in forge's own (Windows 8+): forge's death still ends the tree.
-        let req = admit::Request { name, max_mb, min_mb: Some(min_mb), wait, windows_creation_flags: CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS, beside_mb, priority, yields: true, wsl_unit };
+        let req = admit::Request { windows_creation_flags: CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS, wsl_unit, ..req };
         let job = admit::run(&req, program, |c| {
             c.args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v)));
         })
@@ -1112,6 +1130,17 @@ mod eviction {
 #[cfg(test)]
 mod names {
     /// Sabotage (seen blind by assay, 2026-12-11): `c == '-'` swapped, a project `my-app` became `my_app`.
+    #[test]
+    fn a_build_asks_its_memory_and_cores_yields_and_names_cargos_jobs() {
+        let r = super::build_request("b", (100, 900), 50, 1, false, 12);
+        assert_eq!((r.name, r.min_mb, r.max_mb, r.beside_mb, r.priority, r.wait), ("b", Some(100), 900, 50, 1, false));
+        assert!(r.yields, "a build must give way to a job that matters more");
+        assert_eq!(r.cores, Some((1, 12)));
+        assert_eq!(r.cores_vars, ["CARGO_BUILD_JOBS"]);
+        assert_eq!(super::build_request("b", (1, 2), 0, 1, true, 0).cores, Some((1, 1)), "never zero cores asked");
+        assert!(super::build_request("b", (1, 2), 0, 1, true, 3).wait);
+    }
+
     #[test]
     fn a_shared_file_keeps_letters_digits_and_dashes_only() {
         assert_eq!(super::file_stem("my-app 2/../x"), "my-app_2____x");

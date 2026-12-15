@@ -539,8 +539,19 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // ⚠️ The door is asked WITHOUT waiting first: forge's arithmetic and the door's may disagree (the door
         // also counts a WSL VM inside vmmemWSL), and a silent wait there held the place for 18 min behind an
         // idle bench VM (2026-12-07). Refused ⇒ SAID, make-room run while the door still refuses, then wait.
-        let asked = forge_os::start(&job, adm.ceiling, beside, s.priority, false, program, &args, &work, &env, wsl_unit.as_deref());
+        let asked = forge_os::start(&job, adm.ceiling, beside, s.priority, false, adm.jobs, program, &args, &work, &env, wsl_unit.as_deref());
         let started = match asked {
+            // ⚠️ Cores held by builds or work at least as important: WAIT for them (the kernel wakes the door at their
+            // end), never a failure and never make-room (cores are not memory: nothing to free).
+            Err(e) if e.starts_with(forge_os::DOOR_CORES_BUSY) => {
+                let l = format!("waiting for cores ({e})");
+                say(&l);
+                journal(s, &l);
+                let at_door = Instant::now();
+                let r = forge_os::start(&job, adm.ceiling, beside, s.priority, true, adm.jobs, program, &args, &work, &env, wsl_unit.as_deref());
+                waited += at_door.elapsed();
+                r
+            }
             Err(e) if e.starts_with(forge_os::DOOR_REFUSED) => {
                 let l = forge_decide::door_refused(&e, !s.make_room.is_empty());
                 say(&l);
@@ -589,7 +600,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                     }
                 }
                 let at_door = Instant::now();
-                let r = forge_os::start(&job, adm.ceiling, beside, s.priority, true, program, &args, &work, &env, wsl_unit.as_deref());
+                let r = forge_os::start(&job, adm.ceiling, beside, s.priority, true, adm.jobs, program, &args, &work, &env, wsl_unit.as_deref());
                 waited += at_door.elapsed();
                 r
             }
