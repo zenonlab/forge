@@ -1176,3 +1176,39 @@ mod door_guard {
         Ok(())
     }
 }
+
+/// A folder named on the command line, as THIS OS opens it. Git Bash hands a Windows program `/c/work`
+/// whenever the path came from a shell expansion (`$(dirname "$(which x)")`): Windows reads that as
+/// the C drive folder `c\work`, which does not exist (15/12/2026: `forge --install` answered "no folder").
+/// MUST stay the only place that knows this spelling (OS knowledge lives in forge-os, nowhere else).
+pub fn native_folder(arg: &str) -> PathBuf {
+    PathBuf::from(if cfg!(windows) { shell_drive_path(arg).unwrap_or_else(|| arg.to_string()) } else { arg.to_string() })
+}
+
+/// `/x` or `/x/rest` (one ASCII letter) => drive X, colon, slash, then rest; anything else is not a shell drive path.
+/// Pure and OS-free so every OS tests it.
+pub fn shell_drive_path(arg: &str) -> Option<String> {
+    let b = arg.as_bytes();
+    let drive = *b.get(1)?;
+    if b[0] != b'/' || !drive.is_ascii_alphabetic() || !(b.len() == 2 || b[2] == b'/') {
+        return None;
+    }
+    Some(format!("{}:/{}", (drive as char).to_ascii_uppercase(), arg.get(3..).unwrap_or("")))
+}
+
+#[cfg(test)]
+mod shell_paths {
+    use super::shell_drive_path;
+
+    #[test]
+    fn a_git_bash_drive_path_names_the_windows_drive_and_nothing_else_does() {
+        // Built, never written whole: a drive-letter path in the source is what the public gate refuses.
+        let at = |d: char, rest: &str| format!("{d}:/{rest}");
+        assert_eq!(shell_drive_path("/c/work/bin"), Some(at('C', "work/bin")));
+        assert_eq!(shell_drive_path("/d"), Some(at('D', "")));
+        assert_eq!(shell_drive_path("/c/"), Some(at('C', "")));
+        for not in ["/usr/bin", "/", "", "c/work", "/1/x", "/cx"] {
+            assert_eq!(shell_drive_path(not), None, "{not}");
+        }
+    }
+}

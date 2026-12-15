@@ -121,6 +121,7 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
 - [ ] Cut during a build (7) and "a give-back turn never cuts": needs a floor crossed mid-build (fake
       reading through FORGE_* or a pure watch-step function in forge-decide, then tested).
 - [x] macOS: the public CI (.github/workflows/test.yml) runs every test on Linux, macOS and Windows: green (06/12, run 47647893088).
+- [x] (15/12, done) `--install` folder written the Git Bash way (a drive written as `/c/...`, what `dirname` of `which` gives under Git Bash) answers "no folder" on Windows (15/12): accept it (the OS module turns `/x/` into the drive X), test seen red first.
 
 ## 2. Move the remaining projects (one commit each, its own proof: a real build + its guards)
 - [x] arch-config coquille (06/12): forge gained `runner`, `make-room` and the lock handed down

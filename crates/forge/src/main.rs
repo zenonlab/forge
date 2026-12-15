@@ -873,7 +873,7 @@ fn main() {
                 println!("{}", s.target);
                 0
             }
-            Some("--install") if args.len() == 3 => install(&s, &args[1], Path::new(&args[2])),
+            Some("--install") if args.len() == 3 => install(&s, &args[1], &forge_os::native_folder(&args[2])),
             Some("--check") => {
                 println!("forge.conf read whole: OK ({})", conf.display());
                 0
