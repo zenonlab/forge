@@ -10,7 +10,8 @@ what the others left on the RAM disk, so nobody could evict what sleeps, and eve
     forge --print-target             the build directory alone, for scripts that run what they built
     forge --evict-idle               the machine watcher: idle build directories go while a floor is crossed
     forge --install <bin> <folder>   copies target/release/<bin> into <folder>: the installed one renamed aside,
-                                     every old copy the OS lets go of removed, the held ones said
+                                     every old copy the OS lets go of removed, the held ones said; refused (4)
+                                     when a source of the project (.rs, Cargo.toml/lock) is newer than it
     forge --check                    the settings read whole
     forge --hold-lock                one build place alone, held until stdin closes (wrappers)
 

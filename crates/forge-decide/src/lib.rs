@@ -499,6 +499,18 @@ pub fn aside_name(file: &str, tag: &str) -> String {
     format!("{stem}.old-{tag}{ext}")
 }
 
+/// `forge --install`: why the built binary must not be installed, when a source of the project was written
+/// AFTER it (times in milliseconds since the epoch; `newest` = the newest source and its path). 2026-12-17: a
+/// test build of the new sources, then `--install` copied the release binary of the hour before, without a
+/// word; the new gates were "unknown". WARNING: never install a binary older than its sources: the fix is
+/// `forge build --release` first, never a skipped check.
+pub fn stale_install(built_ms: u128, newest: Option<(u128, &str)>) -> Option<String> {
+    match newest {
+        Some((ms, path)) if ms > built_ms => Some(format!("the release binary is older than {path} (forge build --release first)")),
+        _ => None,
+    }
+}
+
 /// `forge --install`: which names of the destination folder are old copies of `file` (made by
 /// `aside_name`, or by hand under the same shape: `<stem>.old-<anything><ext>`). Every one is removed;
 /// the OS refuses the ones a process still holds (Windows), which are then kept and said, never guessed.
@@ -534,6 +546,15 @@ mod install_tests {
         assert_eq!(old_copies("sg.exe", &names), vec!["sg.old-7.exe", "sg.old-2026-12-11.exe"]);
         let unix: Vec<String> = ["sg", "sg.old-7", "sg.old-1.exe"].iter().map(|s| s.to_string()).collect();
         assert_eq!(old_copies("sg", &unix), vec!["sg.old-7", "sg.old-1.exe"]);
+    }
+
+    #[test]
+    fn a_binary_older_than_a_source_is_never_installed() {
+        let why = stale_install(1_000, Some((1_001, "src/lib.rs"))).expect("a source written after the build: refused");
+        assert!(why.contains("src/lib.rs") && why.contains("forge build --release"), "{why}");
+        assert_eq!(stale_install(1_000, Some((1_000, "src/lib.rs"))), None, "same instant: the build saw it");
+        assert_eq!(stale_install(1_000, Some((999, "src/lib.rs"))), None, "older source: installed");
+        assert_eq!(stale_install(1_000, None), None, "no source found: installed");
     }
 }
 

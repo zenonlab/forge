@@ -77,6 +77,17 @@ fn install_puts_the_new_binary_in_and_leaves_no_old_copy() {
     assert_eq!(refused.status.code(), Some(4), "{}", said(&refused));
     assert!(said(&refused).contains("not built"), "{}", said(&refused));
     std::fs::write(target.join("release").join(&file), "new").unwrap();
+    // A source written AFTER the release build: the binary is stale, refused by name (2026-12-17).
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    let source = d.join("src").join("lib.rs");
+    std::fs::write(&source, "// newer").unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::File::options().write(true).open(&source).unwrap().set_modified(later).unwrap();
+    let stale = forge(&d, &["--install", "tool", dest.to_str().unwrap()], &[]);
+    assert_eq!(stale.status.code(), Some(4), "{}", said(&stale));
+    assert!(said(&stale).contains("older than") && said(&stale).contains("lib.rs"), "{}", said(&stale));
+    let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options().write(true).open(&source).unwrap().set_modified(earlier).unwrap();
     std::fs::write(dest.join(&file), "installed").unwrap();
     let old = format!("tool.old-1{}", std::env::consts::EXE_SUFFIX);
     std::fs::write(dest.join(&old), "older").unwrap();

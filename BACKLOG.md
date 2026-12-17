@@ -201,6 +201,11 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       stack's; keep one door (stack) once its detector is proven as strict on their corpora.
 - [x] A fleet guard: every Rust repository under Desktop has a stack.conf and `stack check` green
       (`stack fleet`, at every session start).
+- [ ] `stack publish` holds in the 10 s of a command when GitHub is slow (17/12: gates ~4 s, then `gh run list`
+      5.2 s, then ls-remote + fetch + push; `git ls-remote` alone > 9 s, curl to github.com 9 s without an answer
+      on the default route, 3.5 s forced IPv4; minutes later 0.16 s, no IPv6 route, published at once): the
+      slowness was transient, so read the CI in parallel with the gates (the only gain in our hands). Test: a
+      slow fake `gh` does not add to the gates' time.
 
 ## Known, not proven (outside this finish line)
 - C++ builds (neurocore compiler.ps1, MSVC code page, sd.cpp, llama.cpp): same door later, not forge v1.

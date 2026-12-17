@@ -45,6 +45,27 @@ fn say(s: &str) {
     eprintln!("forge: {s}");
 }
 
+/// The newest Rust source of the project under `dir` (`.rs`, `Cargo.toml`, `Cargo.lock`), hidden folders and
+/// `target` skipped: what a release build must be younger than (`forge_decide::stale_install`).
+fn newest_source(dir: &Path, ms: &dyn Fn(std::io::Result<std::fs::Metadata>) -> Option<u128>, newest: &mut Option<(u128, String)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let path = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            if !name.starts_with('.') && name != "target" {
+                newest_source(&path, ms, newest);
+            }
+        } else if name.ends_with(".rs") || name == "Cargo.toml" || name == "Cargo.lock" {
+            if let Some(t) = ms(e.metadata()) {
+                if newest.as_ref().is_none_or(|(n, _)| t > *n) {
+                    *newest = Some((t, path.display().to_string()));
+                }
+            }
+        }
+    }
+}
+
 /// `forge --install <binary> <folder>`: copies `<target>/release/<binary>` (exe suffix of this OS) into
 /// `<folder>`, the installed one renamed aside first, then removes EVERY old copy the OS lets go of and
 /// says which it kept (held by a running process). Born 2026-12-10: 7 copies piled up in a release folder,
@@ -58,6 +79,13 @@ fn install(s: &Settings, binary: &str, folder: &Path) -> i32 {
     }
     if !folder.is_dir() {
         say(&format!("--install: no folder {}", folder.display()));
+        return REFUSED;
+    }
+    let ms = |m: std::io::Result<std::fs::Metadata>| m.and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis());
+    let mut newest: Option<(u128, String)> = None;
+    newest_source(Path::new("."), &ms, &mut newest);
+    if let Some(why) = forge_decide::stale_install(ms(std::fs::metadata(&built)).unwrap_or(0), newest.as_ref().map(|(t, p)| (*t, p.as_str()))) {
+        say(&format!("--install: {why}"));
         return REFUSED;
     }
     let dest = folder.join(&file);
