@@ -212,8 +212,8 @@ fn missing_at(root: &Path) -> (Vec<String>, Vec<String>) {
             }
         }
     }
-    if stack_plan::attributes_with(std::fs::read_to_string(root.join(".gitattributes")).ok().as_deref()).is_some() {
-        missing.push(format!(".gitattributes lacks `{}`", stack_plan::ATTRIBUTES_LINE));
+    for l in stack_plan::attributes_missing(std::fs::read_to_string(root.join(".gitattributes")).ok().as_deref()) {
+        missing.push(format!(".gitattributes lacks `{l}` (stack install adds it)"));
     }
     (missing, notes)
 }
@@ -366,6 +366,21 @@ fn publish(args: &[String]) -> Result<i32, String> {
     }
     if !gates_pass(&root, &c)? {
         return Err("REFUSED: the tree fails the gates (read above)".into());
+    }
+    // The public main's CI is READ before publishing on top of it (2026-12-17: admit's CI red for 4 publications,
+    // seen by no one). Asked to GitHub through `gh` (the operator's read access); unreadable = refused, named.
+    let slug = url.trim_end_matches(".git").trim_end_matches('/').rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
+    let runs = Command::new("gh")
+        .args(["run", "list", "-R", &slug, "-b", "main", "-L", "1", "--json", "conclusion,status,displayTitle"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .ok_or_else(|| format!("REFUSED: the CI of {slug} is unreadable (`gh run list` failed): a publication never lands on an unread CI"))?;
+    if let Some(r) = stack_plan::ci_refusal(&runs, &msg) {
+        return Err(r);
     }
     let header = stack_plan::basic_auth(&token);
     // A brand-new public repository has no main yet: the first publication is a root commit. Asked to the

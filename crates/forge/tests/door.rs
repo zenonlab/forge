@@ -95,8 +95,10 @@ fn an_unmeasured_build_waits_for_the_running_one_and_the_kernel_wakes_it() {
     let lock = lock_name("wait");
     conf(&d, &d.join("target"), &lock, "");
     let running = forge_os::take_place(&lock, 0, 0, 1).unwrap().expect("the test takes a place first");
-    let mut c = Command::new(env!("CARGO_BIN_EXE_forge"));
-    c.arg("--version").current_dir(&d).env("FORGE_MACHINE_CONF", d.join("no-machine-file")).env_remove("FORGE_LOCK");
+    // bare(): its own ledger and no machine file. ⚠️ Never the real ones: 2026-12-17 this child waited at the
+    // machine's door for what the real ledger held (its own ancestors among them), forever.
+    let mut c = bare(&d);
+    c.arg("--version");
     let mut c = c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap();
     use std::io::BufRead;
     let mut err = std::io::BufReader::new(c.stderr.take().unwrap());
@@ -105,7 +107,22 @@ fn an_unmeasured_build_waits_for_the_running_one_and_the_kernel_wakes_it() {
     assert!(l.contains("waiting for room: 1 build(s) running") && l.contains("an unmeasured amount"), "{l}");
     // It waits on the running build's kernel lock: releasing it is what lets it start, nothing else.
     drop(running);
-    assert_eq!(c.wait().unwrap().code(), Some(0));
+    // A woken build that never ends says why: what it wrote after its first line (never a bare exit code).
+    let mut code = None;
+    for _ in 0..250 {
+        code = c.try_wait().unwrap();
+        if code.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    if code.is_none() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    let mut rest = String::new();
+    let _ = std::io::Read::read_to_string(&mut err, &mut rest);
+    assert_eq!(code.and_then(|s| s.code()), Some(0), "the woken build: {rest}");
     assert!(forge_os::read_need(project(&lock)).is_some(), "its first build is its measure");
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -652,8 +669,8 @@ fn an_unknown_key_is_refused_with_4() {
 
 /// `forge --hold-lock` run as WSL's cargo wrapper runs it: stdin a pipe, the first line read.
 fn hold(d: &Path, held_by: Option<&str>, stdin: std::process::Stdio) -> std::process::Child {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_forge"));
-    c.arg("--hold-lock").current_dir(d).env("FORGE_MACHINE_CONF", d.join("machine.conf")).env_remove("FORGE_LOCK").env_remove("FORGE_LOCK_HELD");
+    let mut c = bare(d);
+    c.arg("--hold-lock").env("FORGE_MACHINE_CONF", d.join("machine.conf")).env_remove("FORGE_LOCK_HELD");
     if let Some(n) = held_by {
         c.env("FORGE_LOCK_HELD", n);
     }
@@ -737,4 +754,13 @@ fn killing_forge_stops_its_build_tree() {
     // A BOUND, not a wait: the kernel wakes the reader the moment the last holder dies.
     assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "forge was killed but its build still runs (orphaned)");
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Every forge these tests start goes through `bare()`: its own ledger, no machine file, no inherited lock or
+/// cores. 2026-12-17: one test built its child by hand, met the machine's real door and waited forever.
+#[test]
+fn every_forge_a_test_starts_is_bare() {
+    let src = include_str!("door.rs");
+    let starts = src.matches(concat!("CARGO_BIN_", "EXE_forge")).count();
+    assert_eq!(starts, 1, "a test starts forge outside bare(): its door would be the machine's");
 }

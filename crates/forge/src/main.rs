@@ -494,7 +494,16 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
     let report = temp.join("forge-report");
     let (program, args): (&str, Vec<String>) = match &s.runner {
         Some(r) => (r[0].as_str(), r[1..].iter().chain(cargo_args).cloned().collect()),
-        None => ("cargo", cargo_args.to_vec()),
+        // 🛑 forge's temp handed to cargo ON ITS COMMAND LINE, never only by the environment: a user cargo config
+        // `[env]` with force = true beat it in silence (17/12/2026, forge_decide::with_owned_env). A runner builds
+        // elsewhere (WSL): its own system's temp, this Windows path means nothing there.
+        None => (
+            "cargo",
+            forge_decide::with_owned_env(cargo_args, &tmp).unwrap_or_else(|| {
+                say(&format!("temp {tmp} cannot be handed to cargo's command line (quote in the path): a cargo config [env] may override it"));
+                cargo_args.to_vec()
+            }),
+        ),
     };
     // A WSL runner's build lives in a scope the door reads (forge_decide::wsl_scope): counted once, never twice.
     let wsl = if cfg!(windows) { s.runner.as_deref().and_then(|r| forge_decide::wsl_scope(r, std::process::id())) } else { None };
@@ -508,7 +517,8 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
     // Asked the arbiter again once make-room freed memory (see the door's refusal below): once per build.
     let mut readmitted = false;
     let code = loop {
-        let mut env = vec![("TEMP", tmp.clone()), ("TMP", tmp.clone()), ("TMPDIR", tmp.clone()), ("CARGO_TARGET_DIR", target.to_string_lossy().into_owned())];
+        let mut env: Vec<(&str, String)> = forge_decide::OWNED_ENV.iter().map(|v| (*v, tmp.clone())).collect();
+        env.push(("CARGO_TARGET_DIR", target.to_string_lossy().into_owned()));
         // ⚠️ The jobs the ARBITER gave, handed down (WSLENV under Windows): never cargo's default of every core.
         // ⚠️ The place is HANDED DOWN: a child that would take a place (WSL's cargo wrapper runs forge
         // --hold-lock) MUST see that its parent holds one, or it waits for itself forever. The claim is true

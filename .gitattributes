@@ -1,2 +1,5 @@
 .githooks/* text eol=lf
 *.sh text eol=lf
+*.rs text eol=lf
+*.md text eol=lf
+*.toml text eol=lf

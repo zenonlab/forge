@@ -150,6 +150,27 @@ pub fn wsl_scope(runner: &[String], pid: u32) -> Option<(String, String)> {
     plain.then(|| (distro.clone(), format!("forge-{pid}")))
 }
 
+/// The variables forge OWNS in a build's environment, handed to cargo itself as `--config env.<VAR>` pairs with
+/// `force = true`: cargo ranks its command line above every config file (cargo book, « Configuration », command-line
+/// overrides), so a user config whose `[env]` forces another folder can never override forge's again.
+/// ⚠️ An environment variable alone is NOT enough: a config `[env]` entry with `force = true` beats it, silently.
+/// Paid 17/12/2026: the machine's cargo config forced TEMP to one common RAM-disk folder that a restart had removed;
+/// every link failed (LNK1104) while forge showed its own per-project temp. `value` is a TOML literal string (no
+/// escapes: a Windows path keeps its backslashes); a path holding `'` cannot be one, so nothing is returned and
+/// the plain variables stay (said by the caller). The pairs go right after a leading `+toolchain` (rustup reads it
+/// first), before the subcommand: global options of cargo.
+pub fn with_owned_env(cargo_args: &[String], temp: &str) -> Option<Vec<String>> {
+    if temp.contains(['\'', '\n', '\r']) {
+        return None;
+    }
+    let at = usize::from(cargo_args.first().is_some_and(|a| a.starts_with('+')));
+    let pairs = OWNED_ENV.iter().flat_map(|v| ["--config".to_string(), format!("env.{v}.value='{temp}'"), "--config".to_string(), format!("env.{v}.force=true")]);
+    Some(cargo_args[..at].iter().cloned().chain(pairs).chain(cargo_args[at..].iter().cloned()).collect())
+}
+
+/// The temp variables a build gets, the same in the environment and in `owned_env_config`.
+pub const OWNED_ENV: [&str; 3] = ["TEMP", "TMP", "TMPDIR"];
+
 /// The need as the NEXT build can really use it: its in-ceiling RAM disk can never grow by more than the room
 /// that disk had left after the last successful build (`free_mb`, reported by the runner: a tmpfs is capped by its
 /// own size, so pages beyond it cannot exist). The cut comes off the whole too, never below one job and the disk.
@@ -672,6 +693,29 @@ mod ceiling_tests {
 
 #[cfg(test)]
 mod tests {
+    /// forge's temp reaches cargo's COMMAND LINE, forced, for every owned variable, after a `+toolchain` and before
+    /// the subcommand: a user config `[env]` can no longer override it (17/12/2026: LNK1104 on a removed folder).
+    #[test]
+    fn the_build_temp_is_forced_on_cargos_command_line() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let t = "/build/p/tmp";
+        let got = super::with_owned_env(&a(&["build", "-q"]), t).unwrap();
+        assert_eq!(got.len(), 2 + 4 * super::OWNED_ENV.len(), "{got:?}");
+        assert_eq!(&got[got.len() - 2..], &a(&["build", "-q"])[..], "the subcommand must come after the global options: {got:?}");
+        for v in super::OWNED_ENV {
+            let value = format!("env.{v}.value='{t}'");
+            let force = format!("env.{v}.force=true");
+            let i = got.iter().position(|x| *x == value).unwrap_or_else(|| panic!("{v} value missing: {got:?}"));
+            assert_eq!(got[i - 1], "--config", "{got:?}");
+            let j = got.iter().position(|x| *x == force).unwrap_or_else(|| panic!("{v} not forced: {got:?}"));
+            assert_eq!(got[j - 1], "--config", "{got:?}");
+        }
+        let tc = super::with_owned_env(&a(&["+nightly", "test"]), t).unwrap();
+        assert_eq!((tc[0].as_str(), tc[1].as_str(), tc.last().unwrap().as_str()), ("+nightly", "--config", "test"), "{tc:?}");
+        assert_eq!(super::with_owned_env(&a(&["build"]), "/build/it's"), None, "a quote cannot live in a TOML literal string");
+        assert_eq!(super::OWNED_ENV, ["TEMP", "TMP", "TMPDIR"]);
+    }
+
     /// A door refusal is said with its reason and the next step, never a silent wait (07/12/2026: 18 min).
     #[test]
     fn a_door_refusal_is_said_with_what_comes_next() {

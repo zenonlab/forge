@@ -146,16 +146,49 @@ pub fn hook_with_line(existing: Option<&str>, hook: &str) -> Option<String> {
     }
 }
 
-/// `.gitattributes` with the line keeping hooks in LF (a CRLF hook breaks `sh` on a Windows clone).
-pub const ATTRIBUTES_LINE: &str = ".githooks/* text eol=lf";
+/// `.gitattributes` lines every project carries: hooks in LF (a CRLF hook breaks `sh` on a Windows clone), and the
+/// sources, docs and manifests in LF on EVERY system: a test that reads its own source (`include_str!`) sees the
+/// same bytes everywhere (2026-12-17: admit's CI red on Windows for days, a source split on "\n" in a CRLF checkout).
+pub const ATTRIBUTES_LINES: [&str; 4] = [".githooks/* text eol=lf", "*.rs text eol=lf", "*.md text eol=lf", "*.toml text eol=lf"];
 
+/// The lines of `ATTRIBUTES_LINES` the file lacks.
+pub fn attributes_missing(existing: Option<&str>) -> Vec<&'static str> {
+    let t = existing.unwrap_or("");
+    ATTRIBUTES_LINES.iter().copied().filter(|l| !t.lines().any(|x| x.trim() == *l)).collect()
+}
+
+/// The file with every missing line appended; `None` = nothing missing.
 pub fn attributes_with(existing: Option<&str>) -> Option<String> {
-    match existing {
-        Some(t) if t.lines().any(|l| l.trim() == ATTRIBUTES_LINE) => None,
-        Some(t) if !t.is_empty() && !t.ends_with('\n') => Some(format!("{t}\n{ATTRIBUTES_LINE}\n")),
-        Some(t) => Some(format!("{t}{ATTRIBUTES_LINE}\n")),
-        None => Some(format!("{ATTRIBUTES_LINE}\n")),
+    let missing = attributes_missing(existing);
+    if missing.is_empty() {
+        return None;
     }
+    let mut t = existing.unwrap_or("").to_string();
+    if !t.is_empty() && !t.ends_with('\n') {
+        t.push('\n');
+    }
+    for l in missing {
+        t.push_str(l);
+        t.push('\n');
+    }
+    Some(t)
+}
+
+/// CI of the public main (DESIGN: a red CI is read before the next publication, never discovered days later).
+/// `runs` = the JSON of `gh run list --json conclusion,status,displayTitle -L 1` for main. A finished run that
+/// failed blocks the publication unless the message says it fixes it (a `Fixes-CI:` line naming the red);
+/// a running or green run, or no run yet, never blocks.
+pub fn ci_refusal(runs: &str, message: &str) -> Option<String> {
+    let field = |k: &str| runs.split(&format!("\"{k}\":\"")).nth(1).and_then(|r| r.split('"').next()).unwrap_or("");
+    let red = ["failure", "timed_out", "startup_failure", "cancelled"].contains(&field("conclusion"));
+    let declared = message.lines().any(|l| l.starts_with("Fixes-CI:") && l.len() > "Fixes-CI:".len() + 1);
+    (red && !declared).then(|| {
+        format!(
+            "REFUSED: the public main's CI is red ({}: « {} »): fix it first, then publish with a `Fixes-CI: <the red>` line",
+            field("conclusion"),
+            field("displayTitle")
+        )
+    })
 }
 
 /// Lines (1-based) of a commit message that are not English: a Latin letter with a diacritic, matched by
@@ -452,9 +485,27 @@ mod tests {
     }
 
     #[test]
+    fn a_red_public_ci_blocks_the_next_publication_until_a_message_fixes_it() {
+        let red = r#"[{"conclusion":"failure","displayTitle":"Cores through the door","status":"completed"}]"#;
+        let r = ci_refusal(red, "Title\n\nBody\n").expect("a red CI blocks");
+        assert!(r.contains("failure") && r.contains("Cores through the door") && r.contains("Fixes-CI:"), "{r}");
+        assert_eq!(ci_refusal(red, "Title\n\nFixes-CI: door case 8 on Linux\n"), None);
+        assert!(ci_refusal(red, "Title\nFixes-CI:\n").is_some(), "an empty Fixes-CI names nothing");
+        assert_eq!(ci_refusal(r#"[{"conclusion":"success","displayTitle":"x","status":"completed"}]"#, "T"), None);
+        assert_eq!(ci_refusal(r#"[{"conclusion":"","displayTitle":"x","status":"in_progress"}]"#, "T"), None);
+        assert_eq!(ci_refusal("[]", "T"), None);
+        assert!(ci_refusal(r#"[{"conclusion":"timed_out","displayTitle":"x","status":"completed"}]"#, "T").is_some());
+    }
+
+    #[test]
     fn attributes_and_names() {
-        assert_eq!(attributes_with(Some("*.rs text")).unwrap(), "*.rs text\n.githooks/* text eol=lf\n");
-        assert_eq!(attributes_with(Some(".githooks/* text eol=lf\n")), None);
+        assert_eq!(
+            attributes_with(Some("*.rs text")).unwrap(),
+            "*.rs text\n.githooks/* text eol=lf\n*.rs text eol=lf\n*.md text eol=lf\n*.toml text eol=lf\n"
+        );
+        assert_eq!(attributes_with(Some(".githooks/* text eol=lf\n")).unwrap(), ".githooks/* text eol=lf\n*.rs text eol=lf\n*.md text eol=lf\n*.toml text eol=lf\n");
+        assert_eq!(attributes_with(Some("# x\n.githooks/* text eol=lf\n*.rs text eol=lf\n*.md text eol=lf\n*.toml text eol=lf\n")), None);
+        assert_eq!(attributes_missing(Some("*.md text eol=lf")), vec![".githooks/* text eol=lf", "*.rs text eol=lf", "*.toml text eol=lf"]);
         assert_eq!(project_name("ctxroute-rs"), "ctxroute-rs");
         assert_eq!(project_name("Mon Projet"), "mon-projet");
         let c = initial_conf(false, &[("english", 3)], &Build::Forge);
