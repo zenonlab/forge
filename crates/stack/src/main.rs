@@ -39,6 +39,11 @@ fn workdir(root: &Path) -> Option<String> {
     subs.into_iter().next()
 }
 
+/// The manifest whose `[profile]` sections Cargo reads: the one in `workdir` (a profile in a member is ignored).
+fn root_manifest(root: &Path) -> Option<PathBuf> {
+    workdir(root).map(|w| root.join(w).join("Cargo.toml"))
+}
+
 fn hooks_dir(root: &Path) -> Option<PathBuf> {
     git(root, &["config", "core.hooksPath"]).filter(|s| !s.is_empty()).map(|p| root.join(p))
 }
@@ -134,6 +139,11 @@ fn install(args: &[String]) -> Result<i32, String> {
     if let Some(t) = stack_plan::attributes_with(std::fs::read_to_string(&attr).ok().as_deref()) {
         write_new(&attr, &t, &mut done)?;
     }
+    if let Some(m) = root_manifest(&root) {
+        if let Some(t) = std::fs::read_to_string(&m).ok().and_then(|t| stack_plan::manifest_with_dev_libraries(&t)) {
+            write_new(&m, &t, &mut done)?;
+        }
+    }
     if done.is_empty() {
         say("nothing to install: everything was already there");
     }
@@ -214,6 +224,20 @@ fn missing_at(root: &Path) -> (Vec<String>, Vec<String>) {
     }
     for l in stack_plan::attributes_missing(std::fs::read_to_string(root.join(".gitattributes")).ok().as_deref()) {
         missing.push(format!(".gitattributes lacks `{l}` (stack install adds it)"));
+    }
+    match root_manifest(&root).map(|m| (std::fs::read_to_string(&m), m)) {
+        None => missing.push("no Cargo.toml at the root nor in a sub-folder: not a Rust project".into()),
+        Some((Err(e), m)) => missing.push(format!("{} unreadable ({e})", m.display())),
+        Some((Ok(t), m)) => match stack_plan::dev_libraries(&t) {
+            stack_plan::DevLibraries::Optimised => {}
+            stack_plan::DevLibraries::Declared(r) => notes.push(format!("third-party libraries unoptimised in development (declared): {r}")),
+            stack_plan::DevLibraries::Missing => missing.push(format!(
+                "{} does not optimise its third-party libraries in development: `{}` with `opt-level = 3` (stack install adds it), or `opt-level = 0 # {} <reason>`",
+                m.display(),
+                stack_plan::DEV_LIBRARIES_SECTION,
+                stack_plan::DEV_LIBRARIES_EXCEPTION
+            )),
+        },
     }
     (missing, notes)
 }

@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 const WATCH_EVERY: Duration = Duration::from_secs(1);
 /// Folders of the eviction root that are never a project's build directory.
 const NEVER_EVICTED: &[&str] = &["tmp"];
+/// The MB of the door lease of the idle build directories, next to them (`lease_build_dirs`).
+const LEASE_FILE: &str = ".forge-lease";
 /// The machine file's name beside the forge executable.
 const MACHINE_FILE: &str = "forge-machine.conf";
 /// Variable naming the lock forge holds for its child (`hand_down`): its value is the lock's name.
@@ -309,7 +311,7 @@ fn evict_until_clear(s: &Settings, target: &Path) -> Vec<String> {
 /// floors of the machine file, oldest idle first, never `tmp`, never a directory a build holds.
 /// ⚠️ This is the ONLY evictor outside a build: a watcher that deletes build directories itself would copy
 /// the lock rule and drift (13/12/2026: the service had its own copy, Linux had none).
-fn evict_idle() -> i32 {
+fn evict_idle(all: bool) -> i32 {
     let s = match machine_file().and_then(|(machine, absent)| match absent {
         Some(p) => Err(format!("REFUSED: --evict-idle reads the machine file and there is none: write {p} or set FORGE_MACHINE_CONF")),
         None => forge_config::machine_settings(&machine, &|k| std::env::var(k).ok()),
@@ -328,20 +330,83 @@ fn evict_idle() -> i32 {
         println!("no {}: nothing to evict", root.display());
         return 0;
     }
-    match forge_decide::crossed(forge_os::reading(&root), floors(&s)) {
-        None => {
-            println!("floors clear: nothing evicted");
-            return 0;
+    // `--evict-idle all` = the RELEASE of the door lease (a waiting request asked its room): every idle directory
+    // goes, floors or not; a directory a build holds never.
+    if all {
+        for name in forge_decide::eviction_order(idle(&root), "", NEVER_EVICTED) {
+            match forge_os::remove_tree(&root.join(&name)) {
+                Ok(Some(b)) => say(&format!("released idle {name} ({} MB) to the memory door", b / (1024 * 1024))),
+                Ok(None) => say(&format!("kept {name}: a build holds it")),
+                Err(e) => {
+                    say(&format!("could not release {name}: {e}"));
+                    return 1;
+                }
+            }
         }
-        Some(c) => say(&format!("under a floor: {c}")),
+        return 0;
     }
-    for l in evict_until_clear(&s, &root) {
-        say(&l);
+    match forge_decide::crossed(forge_os::reading(&root), floors(&s)) {
+        None => println!("floors clear: nothing evicted"),
+        Some(c) => {
+            say(&format!("under a floor: {c}"));
+            for l in evict_until_clear(&s, &root) {
+                say(&l);
+            }
+            if let Some(c) = forge_decide::crossed(forge_os::reading(&root), floors(&s)) {
+                say(&format!("still under a floor ({c}): nothing idle left to evict"));
+            }
+        }
     }
-    if let Some(c) = forge_decide::crossed(forge_os::reading(&root), floors(&s)) {
-        say(&format!("still under a floor ({c}): nothing idle left to evict"));
+    lease_build_dirs(&root)
+}
+
+/// 🛑 EVERYTHING THROUGH THE DOOR (operator, 2026-12-19): the idle build directories hold memory (R: is RAM, Linux's
+/// /dev/shm too) the door could not give back: a request waited hours while 3.9 GB slept there. They are ONE lease
+/// of the door (`forge_decide::BUILD_DIRS_LEASE`), kept by `admit hold --stops-when-idle`: any waiting request makes it
+/// run its release, `forge --evict-idle all`. Re-declared here every minute when the size moved (`lease_step`).
+/// NEVER a second keeper: the old one ends before a new one starts. The MB of the lease live next to the directories
+/// (`LEASE_FILE`), trusted only while the door's ledger shows the lease alive.
+fn lease_build_dirs(root: &Path) -> i32 {
+    let names = forge_decide::eviction_order(idle(root), "", NEVER_EVICTED);
+    let idle_mb: u64 = names.iter().map(|n| forge_os::tree_bytes(&root.join(n), &|_| false)).sum::<u64>() / (1024 * 1024);
+    let live = forge_os::door_pids(forge_decide::BUILD_DIRS_LEASE);
+    let state = root.join(LEASE_FILE);
+    let held = if live.is_empty() { None } else { std::fs::read_to_string(&state).ok().and_then(|t| t.trim().parse::<u64>().ok()).or(Some(0)) };
+    let step = forge_decide::lease_step(held, idle_mb);
+    if step == forge_decide::LeaseStep::Keep {
+        return 0;
     }
-    0
+    for pid in &live {
+        forge_os::end_process(*pid);
+    }
+    let _ = std::fs::remove_file(&state);
+    let forge_decide::LeaseStep::Declare(mb) = step else {
+        say("idle build directories: nothing left to lease, lease ended");
+        return 0;
+    };
+    let Some(admit) = forge_os::admit_program() else {
+        say("REFUSED: admit is neither next to forge nor on the PATH: the idle build directories are not leased to the memory door");
+        return REFUSED;
+    };
+    let Ok(me) = std::env::current_exe() else {
+        say("REFUSED: cannot find forge itself for the lease's release");
+        return REFUSED;
+    };
+    let words: Vec<String> = [admit.to_string_lossy().as_ref(), "hold", "--name", forge_decide::BUILD_DIRS_LEASE, "--mb", &mb.to_string(), "--stops-when-idle", "--", me.to_string_lossy().as_ref(), "--evict-idle", "all"]
+        .iter()
+        .map(|w| w.to_string())
+        .collect();
+    match forge_os::start_outliving(&words, "forge-build-dirs-lease") {
+        Ok(_) => {
+            let _ = std::fs::write(&state, mb.to_string());
+            say(&format!("idle build directories leased to the memory door: {mb} MB"));
+            0
+        }
+        Err(e) => {
+            say(&format!("REFUSED: lease of the idle build directories not started: {e}"));
+            REFUSED
+        }
+    }
 }
 
 /// `make-room` commands in order, measuring after each: (any ran, floors clear at the end).
@@ -574,10 +639,12 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         let beside = forge_decide::beside_mb(s.ram_target, forge_os::read_disk_need(&s.name), in_ceiling_disk);
         let disk_before = forge_os::reading(&target).disk_mb;
         let job = format!("{}{}", forge_os::BUILD_JOB, s.name);
+        // The door jobs this build needs (forge.conf `needs`): never asked to stop for it, even while it waits.
+        let needs: Vec<&str> = s.needs.iter().map(String::as_str).collect();
         // ⚠️ The door is asked WITHOUT waiting first: forge's arithmetic and the door's may disagree (the door
         // also counts a WSL VM inside vmmemWSL), and a silent wait there held the place for 18 min behind an
         // idle bench VM (2026-12-07). Refused ⇒ SAID, make-room run while the door still refuses, then wait.
-        let asked = forge_os::start(&job, adm.ceiling, beside, s.priority, false, adm.jobs, program, &args, &work, &env, wsl_unit.as_deref());
+        let asked = forge_os::start(&job, adm.ceiling, beside, s.priority, false, adm.jobs, &needs, program, &args, &work, &env, wsl_unit.as_deref());
         let started = match asked {
             // ⚠️ Cores held by builds or work at least as important: WAIT for them (the kernel wakes the door at their
             // end), never a failure and never make-room (cores are not memory: nothing to free).
@@ -586,7 +653,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 say(&l);
                 journal(s, &l);
                 let at_door = Instant::now();
-                let r = forge_os::start(&job, adm.ceiling, beside, s.priority, true, adm.jobs, program, &args, &work, &env, wsl_unit.as_deref());
+                let r = forge_os::start(&job, adm.ceiling, beside, s.priority, true, adm.jobs, &needs, program, &args, &work, &env, wsl_unit.as_deref());
                 waited += at_door.elapsed();
                 r
             }
@@ -638,7 +705,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                     }
                 }
                 let at_door = Instant::now();
-                let r = forge_os::start(&job, adm.ceiling, beside, s.priority, true, adm.jobs, program, &args, &work, &env, wsl_unit.as_deref());
+                let r = forge_os::start(&job, adm.ceiling, beside, s.priority, true, adm.jobs, &needs, program, &args, &work, &env, wsl_unit.as_deref());
                 waited += at_door.elapsed();
                 r
             }
@@ -897,7 +964,10 @@ fn main() {
     }
     // Machine-wide, outside any project: never reads a forge.conf.
     if args.len() == 1 && args[0] == "--evict-idle" {
-        std::process::exit(evict_idle());
+        std::process::exit(evict_idle(false));
+    }
+    if args.len() == 2 && args[0] == "--evict-idle" && args[1] == "all" {
+        std::process::exit(evict_idle(true));
     }
     let code = match load(&mut args) {
         Err(e) => {

@@ -8,7 +8,9 @@ what the others left on the RAM disk, so nobody could evict what sleeps, and eve
     forge test -q -p x               (build the tests first, in a separate call)
     forge --status                   settings, what the machine has left, the project's need, builds running
     forge --print-target             the build directory alone, for scripts that run what they built
-    forge --evict-idle               the machine watcher: idle build directories go while a floor is crossed
+    forge --evict-idle               the machine watcher: idle build directories go while a floor is crossed,
+                                     and they are leased to the memory door (admit hold)
+    forge --evict-idle all           the lease's release: every idle build directory goes, a held one never
     forge --install <bin> <folder>   copies target/release/<bin> into <folder>: the installed one renamed aside,
                                      every old copy the OS lets go of removed, the held ones said; refused (4)
                                      when a source of the project (.rs, Cargo.toml/lock) is newer than it
@@ -46,6 +48,7 @@ scripts forge replaced: their callers kept working unchanged.
 | `ceiling-exit` | exit code by which the runner says the build hit the memory door's ceiling out of forge's sight (a WSL runner applies `ADMIT_CEILING_MB` in its own scope): the need grows and the build starts again; or `none` |
 | `ram-target` | `yes` when the build directory is on a RAM disk (Windows R:): what the build writes there is the disk driver's memory, out of the job's ceiling, so the door holds it BESIDE the ceiling (twice the biggest growth measured, 2048 MB before any measure); `no` for a real disk or a tmpfs (Linux charges tmpfs writes to the job). A machine key |
 | `priority` | The build's rank at the memory door (admit): 0 background, 1 builds, 2 what the human waits for. A waiting job of higher priority asks the build to give way: it stops ("GAVE WAY") and starts again by itself once that job is done. A machine key, a project may override it |
+| `needs` | the door jobs this build needs, by their ledger name, `;` between two (`coquille build zone`), or `none`: the door never asks them to stop for this build, even while it waits (admit `Request::needs`). A project key; every machine file writes `none` |
 | `linux` | how this machine runs a Linux command: `none` (directly) or a prefix (`wsl -d archlinux -u root --`); `{linux}` in any value is replaced by it |
 
 `runner` is for a build that runs elsewhere (a WSL distribution, a container) while the floors that
@@ -131,6 +134,12 @@ project at once; the gate list is `assay gates --list`, never copied here. A pub
 gate and English commits; a private one writes the reason of the gates it skips. The install is
 idempotent: it merges one line into `.githooks/pre-commit` and `commit-msg`, sets `core.hooksPath` and
 keeps the hooks LF (`.gitattributes`).
+It also optimises every third-party library in development (`[profile.dev.package."*"]` `opt-level = 3`, added to
+the root manifest, an existing `opt-level` never overwritten): our crates stay a fast debug build, a test that runs a
+library (rendering, parsing) is several times faster. `stack check` is red without it; the one exception is
+`opt-level = 0 # libraries-debug: <reason>`, to debug inside a library.
+Linux binaries from a Windows machine: `forge --conf forge-linux.conf build --release -q -p stack` (runs
+`tools/build-linux.sh` in the Linux of `linux`, target in memory).
 `stack fleet` runs `stack check` on every git repository tracking a Cargo.toml directly under the folders,
 all at once: red on a gap, on an exception for a complete or missing repository, and when it found none.
 Exceptions: `<repository folder> protection <reason>` per line. `--hook` prints to stdout and exits 0,

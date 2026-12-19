@@ -62,6 +62,36 @@ pub fn eviction_order(mut idle: Vec<Idle>, own: &str, keep: &[&str]) -> Vec<Stri
     idle.into_iter().map(|i| i.name).collect()
 }
 
+/// The memory door's name of the lease the idle build directories hold (one per machine, `forge --evict-idle`).
+pub const BUILD_DIRS_LEASE: &str = "forge build dirs";
+/// Below this, idle build directories are not worth a lease (a waiting request would gain nothing).
+pub const LEASE_MIN_MB: u64 = 64;
+
+/// What the watcher does with the door lease of the idle build directories (operator, 2026-12-19: « everything goes
+/// through the door »; R: held 3.9 GB of idle build directories the door could not release, a 13.6 GB request waited
+/// for hours). `held` = the MB of the lease the door has now (`None` = none), `idle_mb` = what the idle directories
+/// hold now. Declared again only when it moved by a quarter or 256 MB: every ledger write wakes every waiter.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LeaseStep {
+    Keep,
+    Declare(u64),
+    End,
+}
+
+pub fn lease_step(held: Option<u64>, idle_mb: u64) -> LeaseStep {
+    match held {
+        _ if idle_mb < LEASE_MIN_MB => {
+            if held.is_some() {
+                LeaseStep::End
+            } else {
+                LeaseStep::Keep
+            }
+        }
+        Some(mb) if mb.abs_diff(idle_mb) < (mb / 4).max(256) => LeaseStep::Keep,
+        _ => LeaseStep::Declare(idle_mb),
+    }
+}
+
 /// FNV-1a 64 over every part (with a separator, so ["ab","c"] differs from ["a","bc"]), in hex.
 pub fn fingerprint(parts: &[&[u8]]) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -528,6 +558,23 @@ fn split_ext(file: &str) -> (&str, &str) {
     match file.rfind('.') {
         Some(i) if i > 0 => (&file[..i], &file[i..]),
         _ => (file, ""),
+    }
+}
+
+#[cfg(test)]
+mod lease_tests {
+    use super::*;
+
+    #[test]
+    fn idle_build_dirs_are_a_door_lease_declared_again_only_when_they_moved() {
+        assert_eq!(lease_step(None, 3900), LeaseStep::Declare(3900), "idle build directories nobody declared");
+        assert_eq!(lease_step(Some(3900), 4000), LeaseStep::Keep, "re-declared for 100 MB: every waiter woken for nothing");
+        assert_eq!(lease_step(Some(3900), 2900), LeaseStep::Declare(2900), "a lease 1 GB too big");
+        assert_eq!(lease_step(Some(300), 600), LeaseStep::Declare(600), "doubled, under 256 MB of change kept");
+        assert_eq!(lease_step(Some(300), 555), LeaseStep::Keep);
+        assert_eq!(lease_step(Some(3900), 10), LeaseStep::End, "nothing idle left, the lease kept");
+        assert_eq!(lease_step(None, 63), LeaseStep::Keep, "a lease for nothing");
+        assert_eq!(lease_step(None, 64), LeaseStep::Declare(64));
     }
 }
 

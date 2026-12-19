@@ -20,7 +20,7 @@ fn scratch(tag: &str) -> PathBuf {
 
 fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
     let text = format!(
-        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\n",
+        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\n",
         project(lock),
         target.display(),
         dir.join("tmp").display()
@@ -230,7 +230,7 @@ fn evict_idle_gives_room_back_with_no_build_and_never_touches_a_held_directory()
     }
     let machine = |floor: &str| {
         let text = format!(
-            "target {}/{{name}}\ntemp {}\nlock {}\nbudget-s 40\nfloor-disk-mb {floor}\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root {}\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\n",
+            "target {}/{{name}}\ntemp {}\nlock {}\nbudget-s 40\nfloor-disk-mb {floor}\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root {}\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\n",
             root.display(), d.join("tmp").display(), lock_name("evict-idle"), root.display()
         );
         std::fs::write(d.join("machine.conf"), text).unwrap();

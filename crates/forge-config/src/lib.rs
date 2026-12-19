@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 /// Every key forge reads, in the order a project file is written.
-pub const KEYS: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "ceiling-mb", "cache", "evict-root", "runner", "make-room", "bring-drive", "linux", "ceiling-exit", "ram-target", "priority"];
+pub const KEYS: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "ceiling-mb", "cache", "evict-root", "runner", "make-room", "bring-drive", "linux", "ceiling-exit", "ram-target", "priority", "needs"];
 
 /// A project's settings, read whole before anything runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +56,11 @@ pub struct Settings {
     /// The build's rank at the memory door (admit `priority`): a more important job (higher) may ask it
     /// to give way; it then stops and starts again by itself once that job is done.
     pub priority: u8,
+    /// The door jobs this build NEEDS (admit `Request::needs`), by their ledger name, `;` between two; `none` =
+    /// none. A needed job (a lease holding the build's own zone) is never asked to stop for this build, even
+    /// while it waits: measured 2026-12-18/19, a build waiting for room released its own build zone (3,964 MB),
+    /// refilled it, then waited 3 h for the room its refilled zone took. A PROJECT key; machines write `none`.
+    pub needs: Vec<String>,
     /// The command that brings the build drive back when it is gone (a RAM disk the OS took away under memory
     /// exhaustion, a machine just started), words split on spaces. `None` = a missing drive is refused.
     /// A MACHINE key: only the machine knows how its drive comes back (Windows: the RAM disk's admin door).
@@ -171,7 +176,18 @@ pub fn parse(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<String>)
         ceiling_exit: opt("ceiling-exit")?
             .map(|v| v.parse::<i32>().map_err(|_| "REFUSED: forge.conf: \"ceiling-exit\" must be an exit code or none".to_string()))
             .transpose()?,
+        needs: needs_of(opt("needs")?)?,
     })
+}
+
+/// `needs` read: names between `;`, trimmed; an empty name is refused by name (it would match no job and
+/// protect nothing, in silence).
+fn needs_of(v: Option<String>) -> Result<Vec<String>, String> {
+    let Some(v) = v else { return Ok(Vec::new()) };
+    v.split(';')
+        .map(|n| n.trim().to_string())
+        .map(|n| if n.is_empty() { Err("REFUSED: forge.conf: \"needs\" has an empty name (door job names between ;, or none)".to_string()) } else { Ok(n) })
+        .collect()
 }
 
 /// The name a LINKED git worktree builds under: `{name}-wt-{folder}`, the folder's characters outside
@@ -211,7 +227,7 @@ pub fn parse_named(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<St
 mod tests {
     use super::*;
 
-    const FULL: &str = "name p\nworkdir .\ntarget R:\\cargo-target\\p # build\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\n";
+    const FULL: &str = "name p\nworkdir .\ntarget R:\\cargo-target\\p # build\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\n";
 
     #[test]
     fn priority_is_a_rank_from_0_to_255() {
@@ -219,6 +235,15 @@ mod tests {
         assert_eq!(parse(&FULL.replace("priority 1", "priority 0"), "", &no_env).unwrap().priority, 0);
         assert!(parse(&FULL.replace("priority 1", "priority 256"), "", &no_env).unwrap_err().contains("0 to 255"));
         assert!(parse(&FULL.replace("priority 1\n", ""), "", &no_env).is_err());
+    }
+
+    #[test]
+    fn needs_names_the_door_jobs_a_build_needs() {
+        assert!(parse(FULL, "", &no_env).unwrap().needs.is_empty());
+        let two = parse(&FULL.replace("needs none", "needs coquille build zone ; bench VM"), "", &no_env).unwrap();
+        assert_eq!(two.needs, ["coquille build zone", "bench VM"], "names kept whole, spaces inside, trimmed around");
+        assert!(parse(&FULL.replace("needs none", "needs a;;b"), "", &no_env).unwrap_err().contains("empty name"));
+        assert!(parse(&FULL.replace("needs none\n", ""), "", &no_env).unwrap_err().contains("\"needs\" missing"));
     }
 
     #[test]
@@ -301,7 +326,7 @@ mod tests {
 
     #[test]
     fn the_machine_file_places_every_project_and_the_project_wins() {
-        let machine = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nbudget-s 40\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\n";
+        let machine = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nbudget-s 40\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\n";
         let s = parse("name abc\nworkdir rs\nbudget-s 90\n", machine, &no_env).unwrap();
         assert_eq!((s.target.as_str(), s.workdir.as_str(), s.budget_s), ("R:\\cargo-target\\abc", "rs", 90));
         assert!(parse("name a/b\nworkdir .\n", machine, &no_env).unwrap_err().contains("names a folder"));

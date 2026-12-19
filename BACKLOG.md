@@ -35,6 +35,18 @@ sleeps on it.
       forge.conf to the PC's machine file (same values): a 3 GB floor starved the 2 GB bench VM forever.
 
 ## 00. ONE door for every framework (operator, 06/12/2026), FIRST
+- [ ] DETACHED RUNS (operator 18/12: « no friction left »): `forge --detach <cargo args>` starts the command as a job of
+      the machine (its own process group, output in the job's file, verdict written when it ends) and prints its id;
+      `forge --wait <id>` blocks on the job's END (kernel, never a poll) and prints its verdict and the tail. Measured
+      cause, 18/12: six `forge test` runs waited for memory behind a bench VM and were cut by their caller's 10 s
+      limit, results lost, replayed by hand; a repository whose suite outlives the caller (admit, a remote dev server)
+      could not be proven at all. Test: a detached run outlives its caller and `--wait` returns its exact code.
+- [ ] LINUX BUILDS ARE A FORGE FEATURE, never a per-repository copy: `forge --linux <cargo args>` runs cargo through
+      the machine's `linux` runner with a target in memory, and `--install <binary> <folder>` installs a Linux build into a
+      Linux folder through the same runner. Measured cause, 18/12: `forge-linux.conf` + `tools/build-linux.sh` exist in
+      two repositories already (copies), and `--install … /usr/local/bin` answered « no folder » because the forge seen
+      from the Linux side is the Windows binary. Test: one Linux build and install from Windows, the per-repository
+      runners removed.
 Finish line: every program of ours runs its heavy work (builds, renders, local AI, VMs) through ONE memory
 door, compiled into it (no daemon, nothing to install apart), and the door is the same everywhere.
 Why: no page file means the commit limit is the RAM; the PC logged 7 « virtual memory exhausted » events on
@@ -114,6 +126,19 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       restarts on 1 job and keeps 1 job when the memory comes back. Raise its jobs again when room returns.
 - [ ] The jobs one build gets are fixed for its run: a build that started alone keeps every core when
       others arrive (they get the rest). Measured fair enough on the PC; prove on a small machine.
+- [ ] A project names the door jobs its build NEEDS (`needs` key, passed as admit's `Request::needs`), so a build
+      waiting for room never releases its own lease (2026-12-18: arch-config's build zone, a lease since that day,
+      3,964 MB released for the very build that then refilled it). The pinned admit already has `needs` (read in
+      its tree 2026-12-19). Test: a waiting build leaves a lease it names.
+      2026-12-19, measured, the cost: the same give-back at 23:56, the zone refilled to 4,412 MB at 23:57 with
+      NO lease left (the lease unit had ended), then that build waited at the door 3 h (4 s of CPU) for the room
+      its own refilled zone took; the bench pass behind it never ended. Done also when a zone refilled for a
+      build is a lease again before that build asks the door.
+- [ ] A build waiting AT THE DOOR (admitted by the arbiter, refused by admit) keeps its place and its whole
+      reservation (`this build's place stays held`): 2026-12-19 an assay build needing 252 MB a job waited
+      45 min behind a coquille build reserving 5,544 MB that never started cargo. A place held only waits for the
+      door must not count as running for other builds that fit; test: a second small build starts while the
+      first waits at the door.
 
 ## 1. Prove what is not proven yet (each a test that goes red)
 - [ ] F8 ceiling: a build over `ceiling-mb` exits 5 (door test with a tiny ceiling and a real tiny crate).
@@ -189,6 +214,11 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       seen by forge as an idle project named `debug`: evictable, harmless; the user variable stays.
 
 ## 5. stack follow-ups
+- [x] Every third-party library OPTIMISED in development, by construction for the whole fleet (operator 18/12:
+      « fix the whole class at once »): `stack install` poses `[profile.dev.package."*"] opt-level = 3` (our crates
+      stay a fast debug build; Bevy's documented setup), `stack check` is red without it (typed exception with its
+      reason, dead = red). Measured cause, 18/12: the coquille's render tests (Slint software renderer + text
+      layout unoptimised) overran 9 s. Test: `stack check` on a manifest without the line names it.
 - [ ] `stack install` poses `* text=auto eol=lf`, not only `.githooks/* text eol=lf`, and `stack check` is red without
       it (12/12: every commit printed LF->CRLF warnings; fixed by hand in safe-growth, ctxroute-policies, odoo-mcp,
       still missing here in forge). Test: `stack check` on a repository without the line names it.
@@ -265,3 +295,9 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
 ### SSD writes today (to keep at this level or lower)
 - the coquille's library archive (tar.zst) and Nekora's library folder per program (<= its ceiling, 40-600 MiB,
   1900 release): only on a fingerprint change. Nothing else written to C:, D:, E: by these scripts.
+
+## `--install` refuses a fresh release after a TEST file changed (measured 2026-12-18)
+- Seen on safe-growth: `tests.rs` edited after `build --release`; a second `build --release` is a no-op for cargo
+  (a `#[cfg(test)]` module is not in the release graph), so the binary keeps its old time and `--install` refuses it
+  forever ("older than ...tests.rs"). Done when the freshness check compares against cargo's own release
+  fingerprint (or the dep-info `.d` file of the binary) instead of every source time.

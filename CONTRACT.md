@@ -54,6 +54,12 @@ changing its clause in the same commit.
   machine file alone (no forge.conf), floors clear = nothing touched, else idle directories oldest first,
   never `tmp`, never a held one (F6b). What it did goes to stderr, « nothing to do » to stdout. Test:
   `door::evict_idle_gives_room_back_with_no_build_and_never_touches_a_held_directory`.
+- F6d. The idle build directories are ONE lease of the memory door (`forge build dirs`), kept by
+  `admit hold --stops-when-idle` (admit next to forge, else on the PATH; absent = refused, said), declared again by
+  `forge --evict-idle` when their size moved by a quarter or 256 MB, ended when under 64 MB, the old keeper ended
+  before a new one starts. A waiting request makes it run `forge --evict-idle all`: every idle directory goes, a held
+  one never. The keeper outlives the watcher (Windows detached and out of its job when allowed, Linux its own
+  transient unit). Test: `forge-decide::idle_build_dirs_are_a_door_lease_declared_again_only_when_they_moved`.
 - F7. A floor this OS cannot read is said once at start, never guessed. Test:
   `forge-decide::a_floor_is_crossed_only_when_watched_and_known`.
 - F8. A successful build over `ceiling-mb` (without `incremental`) = 5, the ceiling never raised by forge.
@@ -110,7 +116,10 @@ changing its clause in the same commit.
   successful build, never lowered, 0 included; a build whose disk lives inside its own ceiling is never held a
   RAM-disk floor beside it: twice what it measured, 0 included). The build carries the machine's `priority` (admit rank, always
   yielding): a more important job waiting at the door makes it give way within a watch turn, and it starts again
-  once that job is done. Under Windows a runner `wsl -d <distro> ...` is told `FORGE_WSL_SCOPE=forge-<pid>`, the
+  once that job is done. It names the door jobs it NEEDS (`needs`, admit `Request::needs`): a lease holding its
+  own build zone is never asked to stop for it, even while it waits (2026-12-19: a waiting build released its own
+  zone, refilled it, then waited 3 h for the room it took). Tests: `forge-config::needs_names_the_door_jobs_a_build_needs`,
+  `forge-os::a_build_asks_its_memory_and_cores_yields_and_names_cargos_jobs`. Under Windows a runner `wsl -d <distro> ...` is told `FORGE_WSL_SCOPE=forge-<pid>`, the
   systemd scope it MUST run its build in, and the door reads that scope's memory (admit `wsl_unit`) instead of
   counting the whole ceiling while the same pages sit in the WSL pool; any other runner is counted whole.
   A runner `wsl` / `wsl.exe` that names no scope is refused by the door itself (admit `wsl_job_unnamed`).

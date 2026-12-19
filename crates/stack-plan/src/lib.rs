@@ -174,6 +174,93 @@ pub fn attributes_with(existing: Option<&str>) -> Option<String> {
     Some(t)
 }
 
+/// The section of the root manifest that compiles every THIRD-PARTY library of the project (Cargo's per-package
+/// profile; the project's own crates are members, never matched by `*`).
+pub const DEV_LIBRARIES_SECTION: &str = "[profile.dev.package.\"*\"]";
+/// The comment that declares libraries left unoptimised on purpose: `opt-level = 0 # libraries-debug: <reason>`.
+pub const DEV_LIBRARIES_EXCEPTION: &str = "libraries-debug:";
+
+/// How the project's development build compiles its third-party libraries (DESIGN, operator 2026-12-18: « remove
+/// the class for life »). Unoptimised, a heavy library (renderer, text layout, parser, codec) slows every test that
+/// uses it, in silence: the coquille's render tests overran 9 s. Optimised, the cost is paid once (libraries are
+/// cached and rarely change) and our own crates keep their fast debug build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DevLibraries {
+    Optimised,
+    /// Left unoptimised on purpose, with its reason (typed exception, read where the setting lives).
+    Declared(String),
+    /// No optimisation, or `opt-level = 0` without its reason.
+    Missing,
+}
+
+/// Reads the root manifest (`Cargo.toml` text): the `opt-level` of `DEV_LIBRARIES_SECTION`.
+pub fn dev_libraries(manifest: &str) -> DevLibraries {
+    let mut inside = false;
+    for raw in manifest.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            inside = line.split('#').next().unwrap_or("").trim() == DEV_LIBRARIES_SECTION;
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        let (body, comment) = match line.split_once('#') {
+            Some((b, c)) => (b.trim(), c.trim()),
+            None => (line, ""),
+        };
+        let Some((k, v)) = body.split_once('=') else { continue };
+        if k.trim() != "opt-level" {
+            continue;
+        }
+        let v = v.trim().trim_matches('"');
+        if v != "0" {
+            return DevLibraries::Optimised;
+        }
+        return match comment.strip_prefix(DEV_LIBRARIES_EXCEPTION).map(str::trim) {
+            Some(r) if !r.is_empty() => DevLibraries::Declared(r.to_string()),
+            _ => DevLibraries::Missing,
+        };
+    }
+    DevLibraries::Missing
+}
+
+/// The manifest with its third-party libraries optimised in development; `None` = nothing to add (already
+/// optimised, declared, or an `opt-level` line `stack` will not overwrite: `stack check` names it).
+pub fn manifest_with_dev_libraries(manifest: &str) -> Option<String> {
+    if dev_libraries(manifest) != DevLibraries::Missing {
+        return None;
+    }
+    let lines: Vec<&str> = manifest.lines().collect();
+    let header = lines.iter().position(|l| l.trim().split('#').next().unwrap_or("").trim() == DEV_LIBRARIES_SECTION);
+    let mut out = String::new();
+    match header {
+        Some(h) => {
+            let end = lines[h + 1..].iter().position(|l| l.trim().starts_with('[')).map_or(lines.len(), |k| h + 1 + k);
+            if lines[h + 1..end].iter().any(|l| l.split('#').next().unwrap_or("").split('=').next().unwrap_or("").trim() == "opt-level") {
+                return None;
+            }
+            for (i, l) in lines.iter().enumerate() {
+                out.push_str(l);
+                out.push('\n');
+                if i == h {
+                    out.push_str("opt-level = 3\n");
+                }
+            }
+        }
+        None => {
+            out.push_str(manifest);
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("\n# Every third-party library optimised in development, our crates stay a fast debug build (stack).\n");
+            out.push_str(DEV_LIBRARIES_SECTION);
+            out.push_str("\nopt-level = 3\n");
+        }
+    }
+    Some(out)
+}
+
 /// CI of the public main (DESIGN: a red CI is read before the next publication, never discovered days later).
 /// `runs` = the JSON of `gh run list --json conclusion,status,displayTitle -L 1` for main. A finished run that
 /// failed blocks the publication unless the message says it fixes it (a `Fixes-CI:` line naming the red);
@@ -512,5 +599,29 @@ mod tests {
         assert_eq!(parse(&c, &known()).unwrap().skipped, vec!["english".to_string()], "{c}");
         assert!(parse(&initial_conf(true, &[], &Build::Own("x".into())), &known()).is_ok());
         assert!(parse(&initial_conf(false, &[], &Build::Forge), &known()).unwrap().skipped.is_empty());
+    }
+
+    /// Libraries optimised in development (2026-12-18): read, declared, refused, and added without losing a line.
+    #[test]
+    fn dev_libraries_are_optimised_or_declared() {
+        let s = "[package]\nname = \"x\"\n";
+        assert_eq!(dev_libraries(s), DevLibraries::Missing, "no section");
+        assert_eq!(dev_libraries("[profile.dev.package.\"*\"]\ndebug = false\n"), DevLibraries::Missing, "section without opt-level");
+        assert_eq!(dev_libraries("[profile.dev.package.\"*\"]\nopt-level = 3\n"), DevLibraries::Optimised);
+        assert_eq!(dev_libraries("[profile.dev.package.\"*\"]  # libs\nopt-level = \"s\"\n"), DevLibraries::Optimised);
+        assert_eq!(dev_libraries("[profile.dev.package.\"*\"]\nopt-level = 0\n"), DevLibraries::Missing, "0 without its reason");
+        assert_eq!(dev_libraries("[profile.dev.package.\"*\"]\nopt-level = 0 # libraries-debug: steps into serde\n"), DevLibraries::Declared("steps into serde".into()));
+        assert_eq!(dev_libraries("[profile.dev.package.\"*\"]\nopt-level = 0 # libraries-debug:\n"), DevLibraries::Missing, "empty reason");
+        // Another section's opt-level is not the libraries' (a line before any section neither: blind 2026-12-19).
+        assert_eq!(dev_libraries("opt-level = 3\n[package]\nname = \"x\"\n"), DevLibraries::Missing, "outside every section");
+        assert_eq!(dev_libraries("[profile.dev]\nopt-level = 3\n[profile.dev.package.\"*\"]\ndebug = false\n"), DevLibraries::Missing);
+        assert_eq!(dev_libraries("[profile.dev.package.\"*\"]\ndebug = false\n[profile.release]\nopt-level = 3\n"), DevLibraries::Missing);
+        // Added: appended, or inserted under an existing section, every other line kept.
+        let added = manifest_with_dev_libraries(s).unwrap();
+        assert!(added.starts_with(s) && dev_libraries(&added) == DevLibraries::Optimised, "{added}");
+        let sec = "[profile.dev.package.\"*\"]\ndebug = false\n[profile.release]\nlto = true\n";
+        assert_eq!(manifest_with_dev_libraries(sec).unwrap(), "[profile.dev.package.\"*\"]\nopt-level = 3\ndebug = false\n[profile.release]\nlto = true\n");
+        assert_eq!(manifest_with_dev_libraries("[profile.dev.package.\"*\"]\nopt-level = 3\n"), None);
+        assert_eq!(manifest_with_dev_libraries("[profile.dev.package.\"*\"]\nopt-level = 0\n"), None, "never overwrites a 0: check names it");
     }
 }

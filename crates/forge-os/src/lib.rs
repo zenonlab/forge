@@ -416,9 +416,11 @@ pub const DOOR_REFUSED: &str = "REFUSED by the memory door";
 /// - CORES (admit DESIGN.md section 10): 1 to `jobs`; the door writes what fits beside jobs as important in
 ///   CARGO_BUILD_JOBS itself, after the caller's env (the door's number wins). ⚠️ Never a second core count kept by
 ///   forge: one judge of the machine's cores.
-pub fn build_request(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority: u8, wait: bool, jobs: u32) -> admit::Request<'_> {
+/// - NEEDS (forge.conf `needs`): the door jobs this build needs, by name; the door never asks them to stop for it,
+///   even while it waits (2026-12-19: a waiting build released its own zone's lease, refilled it, waited 3 h).
+pub fn build_request<'a>(name: &'a str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority: u8, wait: bool, jobs: u32, needs: &'a [&'a str]) -> admit::Request<'a> {
     const JOBS_VARS: &[&str] = &["CARGO_BUILD_JOBS"];
-    admit::Request { name, max_mb, min_mb: Some(min_mb), wait, beside_mb, priority, yields: true, cores: Some((1, jobs.max(1))), cores_vars: JOBS_VARS, ..Default::default() }
+    admit::Request { name, max_mb, min_mb: Some(min_mb), wait, beside_mb, priority, yields: true, cores: Some((1, jobs.max(1))), cores_vars: JOBS_VARS, needs, ..Default::default() }
 }
 
 /// The start of `start`'s answer when the door's CORES are held by jobs at least as important (admit DESIGN.md
@@ -457,8 +459,8 @@ const GUARD_RELEASE: &[u8] = b"released\n";
 /// `wsl_unit` (Windows): `<distro>/<unit>` the build's memory lives in (forge_decide::wsl_scope), read by the door
 /// at each decision; `None` = counted whole.
 #[allow(clippy::too_many_arguments)]
-pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority: u8, wait: bool, jobs: u32, program: &str, args: &[String], dir: &Path, env: &[(&str, String)], wsl_unit: Option<&str>) -> Result<(Child, TreeGuard), String> {
-    let req = build_request(name, (min_mb, max_mb), beside_mb, priority, wait, jobs);
+pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority: u8, wait: bool, jobs: u32, needs: &[&str], program: &str, args: &[String], dir: &Path, env: &[(&str, String)], wsl_unit: Option<&str>) -> Result<(Child, TreeGuard), String> {
+    let req = build_request(name, (min_mb, max_mb), beside_mb, priority, wait, jobs, needs);
     let refused = |e: admit::Error| match e {
         admit::Error::Refused(r) => format!("{DOOR_REFUSED}: {r}"),
         admit::Error::Cores(r) => format!("{DOOR_CORES_BUSY}: {r}"),
@@ -618,6 +620,65 @@ pub fn stop_tree(pid: u32) {
     let _ = Command::new("kill").arg("-KILL").arg(format!("-{pid}")).stdin(Stdio::null()).status();
     #[cfg(windows)]
     let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// `admit` next to this forge (the service's copy carries its own), else on the PATH: the door's command, for a lease.
+pub fn admit_program() -> Option<PathBuf> {
+    let exe = if cfg!(windows) { "admit.exe" } else { "admit" };
+    let near = std::env::current_exe().ok().and_then(|f| f.parent().map(|d| d.join(exe)));
+    near.filter(|p| p.is_file()).or_else(|| std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(exe)).find(|c| c.is_file())))
+}
+
+/// Starts `words` so that it OUTLIVES its caller (a lease keeper started by the one-minute watcher): Windows, detached,
+/// out of the caller's job when the job allows it (a service runs in none); Linux, its own transient systemd unit
+/// `unit` (a child of the watcher's oneshot unit dies with it); macOS, its own session. Its pid, or why not.
+pub fn start_outliving(words: &[String], unit: &str) -> Result<u32, String> {
+    let (program, args) = words.split_first().ok_or("empty command")?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        let go = |flags: u32| Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
+        let base = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+        // A job that refuses breakaway answers « access denied »: then the keeper stays in it (it lives as long as the job).
+        go(base | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| go(base)).map(|c| c.id()).map_err(|e| format!("cannot start {program} ({e})"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut c = Command::new("systemd-run");
+        c.args(["--quiet", "--collect", "--unit", unit, "--"]).arg(program).args(args);
+        let ok = c.stdin(Stdio::null()).status().map_err(|e| format!("cannot start systemd-run ({e})"))?;
+        if !ok.success() {
+            return Err(format!("systemd-run --unit {unit} ended {ok}"));
+        }
+        Ok(0)
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        use std::os::unix::process::CommandExt;
+        let _ = unit;
+        Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map(|c| c.id()).map_err(|e| format!("cannot start {program} ({e})"))
+    }
+}
+
+/// The pids the memory door's ledger shows alive under `name` (a lease's keeper).
+pub fn door_pids(name: &str) -> Vec<u32> {
+    pids_named(admit::running().into_iter().map(|j| (j.name, j.pid)), name)
+}
+
+/// The pids of the ledger rows named exactly `name` (another lease's keeper is never ended).
+fn pids_named(rows: impl IntoIterator<Item = (String, u32)>, name: &str) -> Vec<u32> {
+    rows.into_iter().filter(|(n, _)| n == name).map(|(_, pid)| pid).collect()
+}
+
+/// Ends one process (never its tree, never a group): a lease keeper whose lease is replaced.
+pub fn end_process(pid: u32) {
+    #[cfg(unix)]
+    let _ = Command::new("kill").arg("-KILL").arg(pid.to_string()).stdin(Stdio::null()).stderr(Stdio::null()).status();
+    #[cfg(windows)]
+    let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
 /// Bytes under `p` (symbolic links not followed), skipping relative paths `skip` refuses.
@@ -1132,13 +1193,23 @@ mod names {
     /// Sabotage (seen blind by assay, 2026-12-11): `c == '-'` swapped, a project `my-app` became `my_app`.
     #[test]
     fn a_build_asks_its_memory_and_cores_yields_and_names_cargos_jobs() {
-        let r = super::build_request("b", (100, 900), 50, 1, false, 12);
+        let r = super::build_request("b", (100, 900), 50, 1, false, 12, &["zone lease"]);
         assert_eq!((r.name, r.min_mb, r.max_mb, r.beside_mb, r.priority, r.wait), ("b", Some(100), 900, 50, 1, false));
         assert!(r.yields, "a build must give way to a job that matters more");
         assert_eq!(r.cores, Some((1, 12)));
         assert_eq!(r.cores_vars, ["CARGO_BUILD_JOBS"]);
-        assert_eq!(super::build_request("b", (1, 2), 0, 1, true, 0).cores, Some((1, 1)), "never zero cores asked");
-        assert!(super::build_request("b", (1, 2), 0, 1, true, 3).wait);
+        assert_eq!(r.needs, ["zone lease"], "a build waiting for room must name the lease of its own zone");
+        assert!(super::build_request("b", (1, 2), 0, 1, true, 3, &[]).needs.is_empty());
+        assert_eq!(super::build_request("b", (1, 2), 0, 1, true, 0, &[]).cores, Some((1, 1)), "never zero cores asked");
+        assert!(super::build_request("b", (1, 2), 0, 1, true, 3, &[]).wait);
+    }
+
+    /// Sabotage (seen blind by assay, 2026-12-19): `==` swapped, the lease's renewal ended every OTHER keeper.
+    #[test]
+    fn a_lease_ends_only_the_keepers_of_its_own_name() {
+        let rows = [("forge build dirs".to_string(), 7), ("coquille build zone".to_string(), 8), ("forge build dirs".to_string(), 9)];
+        assert_eq!(super::pids_named(rows.clone(), "forge build dirs"), [7, 9]);
+        assert!(super::pids_named(rows, "forge build").is_empty(), "a name is matched whole, never by its start");
     }
 
     #[test]
