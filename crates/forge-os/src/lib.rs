@@ -629,6 +629,28 @@ pub fn admit_program() -> Option<PathBuf> {
     near.filter(|p| p.is_file()).or_else(|| std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(exe)).find(|c| c.is_file())))
 }
 
+/// Windows creation flags of a process that outlives its caller: its OWN console, never shown, its own group.
+/// 🛑 `CREATE_NO_WINDOW`, NEVER `DETACHED_PROCESS`: without a console, every console program it starts (a lease's
+/// release, `forge --evict-idle all`) opens a NEW visible window on the user's screen (2026-12-19, a window every
+/// two seconds from a detached run); a hidden console is inherited by every child.
+pub const OUTLIVING_FLAGS_WINDOWS: u32 = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(test)]
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+#[cfg(test)]
+mod outliving_tests {
+    use super::*;
+
+    #[test]
+    fn an_outliving_process_has_a_hidden_console_never_none() {
+        assert_eq!(OUTLIVING_FLAGS_WINDOWS & CREATE_NO_WINDOW, CREATE_NO_WINDOW, "hidden console, inherited by children");
+        assert_eq!(OUTLIVING_FLAGS_WINDOWS & DETACHED_PROCESS, 0, "no console = one visible window per child");
+        assert_eq!(OUTLIVING_FLAGS_WINDOWS & CREATE_NEW_PROCESS_GROUP, CREATE_NEW_PROCESS_GROUP, "no Ctrl+C from the caller");
+    }
+}
+
 /// Starts `words` so that it OUTLIVES its caller (a lease keeper started by the one-minute watcher): Windows, detached,
 /// out of the caller's job when the job allows it (a service runs in none); Linux, its own transient systemd unit
 /// `unit` (a child of the watcher's oneshot unit dies with it); macOS, its own session. Its pid, or why not.
@@ -637,11 +659,10 @@ pub fn start_outliving(words: &[String], unit: &str) -> Result<u32, String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        let _ = unit; // a systemd unit name: Linux only, Windows has no such thing
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
         let go = |flags: u32| Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
-        let base = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+        let base = OUTLIVING_FLAGS_WINDOWS;
         // A job that refuses breakaway answers « access denied »: then the keeper stays in it (it lives as long as the job).
         go(base | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| go(base)).map(|c| c.id()).map_err(|e| format!("cannot start {program} ({e})"))
     }

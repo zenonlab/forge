@@ -636,7 +636,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // What the build will write to a RAM-disk target is memory too (the disk driver's): held beside.
         // A runner that reported its own RAM disk builds THERE: no phantom floor beside it (forge_decide::beside_mb).
         let in_ceiling_disk = forge_os::read_need(&s.name).is_some_and(|n| n.inside_mb > 0) || forge_os::read_disk_free(&s.name).is_some();
-        let beside = forge_decide::beside_mb(s.ram_target, forge_os::read_disk_need(&s.name), in_ceiling_disk);
+        // What the target already holds is already taken from the machine: reserved once, never twice.
+        let already_mb = if s.ram_target && !in_ceiling_disk { forge_os::tree_bytes(&target, &|_| false) / (1024 * 1024) } else { 0 };
+        let beside = forge_decide::beside_mb(s.ram_target, forge_os::read_disk_need(&s.name), in_ceiling_disk, already_mb);
         let disk_before = forge_os::reading(&target).disk_mb;
         let job = format!("{}{}", forge_os::BUILD_JOB, s.name);
         // The door jobs this build needs (forge.conf `needs`): never asked to stop for it, even while it waits.

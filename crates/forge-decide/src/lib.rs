@@ -412,13 +412,18 @@ pub const UNMEASURED_DISK_MB: u64 = 2048;
 /// target then lives THERE, the machine's RAM disk only sees what was really measured on it (twice it), never the
 /// 512 MB floor (09/12/2026: 512 MB held beside every coquille build for 7 MB ever written to R:). Derived, never
 /// a project key: a project cannot forget it.
-pub fn beside_mb(ram_target: bool, measured_disk_mb: Option<u64>, in_ceiling_disk: bool) -> u64 {
+/// 🛑 `already_mb` = what the target already holds on the RAM disk when the build starts: those pages are ALREADY
+/// taken from the machine (the door reads them in the memory left), so only the rest of the measured growth can
+/// still come. Paid on 2026-12-19: forge's own rebuild asked 2 × 2 332 MB beside (the growth of a build from an
+/// EMPTY target) on top of a 2 GB target already there: 5 366 MB asked for ~1 GB of need, 56 min waiting with
+/// 7 GB free. The floor stays (a rebuild after a dependency change writes new files beside the old ones).
+pub fn beside_mb(ram_target: bool, measured_disk_mb: Option<u64>, in_ceiling_disk: bool, already_mb: u64) -> u64 {
     if !ram_target {
         return 0;
     }
     match measured_disk_mb {
         Some(d) if in_ceiling_disk => d.saturating_mul(2),
-        Some(d) => d.saturating_mul(2).max(CEILING_FLOOR_MB),
+        Some(d) => d.saturating_sub(already_mb).saturating_mul(2).max(CEILING_FLOOR_MB),
         None => UNMEASURED_DISK_MB,
     }
 }
@@ -611,13 +616,25 @@ mod ceiling_tests {
 
     #[test]
     fn a_ram_disk_target_is_held_beside_the_ceiling() {
-        assert_eq!(beside_mb(false, Some(4_000), false), 0);
-        assert_eq!(beside_mb(true, None, false), UNMEASURED_DISK_MB);
-        assert_eq!(beside_mb(true, Some(1_500), false), 3_000);
-        assert_eq!(beside_mb(true, Some(10), false), CEILING_FLOOR_MB);
+        assert_eq!(beside_mb(false, Some(4_000), false, 0), 0);
+        assert_eq!(beside_mb(true, None, false, 0), UNMEASURED_DISK_MB);
+        assert_eq!(beside_mb(true, Some(1_500), false, 0), 3_000);
+        assert_eq!(beside_mb(true, Some(10), false, 0), CEILING_FLOOR_MB);
         // The build's disk is in its own ceiling (a WSL tmpfs): R: holds only what it measured, no phantom floor.
-        assert_eq!(beside_mb(true, Some(7), true), 14);
-        assert_eq!(beside_mb(true, None, true), UNMEASURED_DISK_MB, "never measured: prudent");
+        assert_eq!(beside_mb(true, Some(7), true, 0), 14);
+        assert_eq!(beside_mb(true, None, true, 0), UNMEASURED_DISK_MB, "never measured: prudent");
+    }
+
+    /// 19/12/2026: a rebuild beside its own 2 GB target asked twice the growth of an EMPTY target (4 664 MB beside),
+    /// 56 min refused with 7 GB free. What the target already holds is already taken: only the rest can come.
+    #[test]
+    fn a_target_already_on_the_ram_disk_is_never_reserved_twice() {
+        assert_eq!(beside_mb(true, Some(2_332), false, 2_000), 664, "332 MB left to grow, twice");
+        assert_eq!(beside_mb(true, Some(2_332), false, 2_200), CEILING_FLOOR_MB, "132 MB left to grow: the floor");
+        assert_eq!(beside_mb(true, Some(2_332), false, 1_000), 2_664, "1 332 MB left to grow, twice");
+        assert_eq!(beside_mb(true, Some(2_332), false, 9_000), CEILING_FLOOR_MB, "bigger than ever measured: the floor");
+        assert_eq!(beside_mb(true, None, false, 2_000), UNMEASURED_DISK_MB, "never measured stays prudent");
+        assert_eq!(beside_mb(true, Some(7), true, 5), 14, "a disk inside the ceiling is untouched");
     }
 
     #[test]
@@ -703,9 +720,9 @@ mod ceiling_tests {
         let (min, max) = ceiling(Some(n), n.reserve(1), 0);
         assert_eq!(min, 725, "one job, never the disk");
         assert!(max >= min + n.inside_mb, "the top still leaves the disk its room");
-        assert_eq!(beside_mb(true, Some(7), true), 14, "no RAM-disk floor beside a disk that is not there");
-        assert_eq!(beside_mb(true, Some(7), false), 512, "a real RAM-disk target keeps its floor");
-        assert_eq!(min + beside_mb(true, Some(7), true), 739, "the ask that fits beside a browser and an editor");
+        assert_eq!(beside_mb(true, Some(7), true, 0), 14, "no RAM-disk floor beside a disk that is not there");
+        assert_eq!(beside_mb(true, Some(7), false, 0), 512, "a real RAM-disk target keeps its floor");
+        assert_eq!(min + beside_mb(true, Some(7), true, 0), 739, "the ask that fits beside a browser and an editor");
     }
 
     /// A WSL runner's build is read in ITS scope; anything else is counted whole.
