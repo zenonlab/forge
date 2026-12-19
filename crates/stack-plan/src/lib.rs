@@ -278,6 +278,32 @@ pub fn ci_refusal(runs: &str, message: &str) -> Option<String> {
     })
 }
 
+/// The `mutate-paths` patterns of an `assay.conf` (git pathspecs): empty = the project mutates nothing.
+pub fn mutate_paths(assay_conf: &str) -> Vec<String> {
+    assay_conf.lines().filter_map(|l| l.trim().strip_prefix("mutate-paths ")).flat_map(|v| v.split_whitespace().map(String::from)).collect()
+}
+
+/// Why a publication is refused for its mutation proof, or `None`. Since 2026-12-19 a commit never waits for its
+/// mutation (it runs in the background): the PUBLICATION is where an unproven tree stops. `proof` = the text of
+/// `.git/assay/mutation-proof` (line 1 its tree; `blind`/`unbuilt` lines = hunks no test saw), `None` = absent;
+/// `changed` = the mutated files that differ between that tree and HEAD, `None` = not measurable (refused, never
+/// guessed). 🛑 Never let a missing proof, a blind hunk or code changed since the proof publish.
+pub fn mutation_refusal(proof: Option<&str>, changed: Option<&[String]>) -> Option<String> {
+    let how = "start `assay start --mutate auto`, read `assay status` once it is done, then publish again";
+    let Some(text) = proof.filter(|t| !t.lines().next().unwrap_or("").trim().is_empty()) else {
+        return Some(format!("REFUSED: no mutation proof in this repository: {how}"));
+    };
+    let unproven: Vec<&str> = text.lines().filter(|l| l.starts_with("blind ") || l.starts_with("unbuilt ")).collect();
+    if !unproven.is_empty() {
+        return Some(format!("REFUSED: the last mutation saw hunks no test catches ({}): write their tests, then {how}", unproven.join("; ")));
+    }
+    match changed {
+        None => Some(format!("REFUSED: cannot compare the proven tree with HEAD: {how}")),
+        Some(c) if !c.is_empty() => Some(format!("REFUSED: code changed since the last mutation proof ({}): {how}", c.join(", "))),
+        Some(_) => None,
+    }
+}
+
 /// Lines (1-based) of a commit message that are not English: a Latin letter with a diacritic, matched by
 /// BYTES (UTF-8 lead bytes 0xC3-0xC5), comment lines (`#`) ignored. Same rule as assay's commit-msg hook.
 pub fn foreign_lines(message: &[u8]) -> Vec<usize> {
@@ -440,6 +466,24 @@ pub fn writes_forge_conf(build: &Build, has_forge_conf: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-19: the commit no longer waits for its mutation; the publication refuses what it did not prove.
+    #[test]
+    fn a_publication_needs_a_mutation_proof_of_exactly_its_code() {
+        assert_eq!(mutate_paths("name x\nmutate-paths crates/*/src/*.rs\n"), vec!["crates/*/src/*.rs".to_string()]);
+        assert!(mutate_paths("name x\n").is_empty());
+        let none: &[String] = &[];
+        let ok = "t1\nred crates/a/src/lib.rs:3 == => !=\n";
+        assert_eq!(mutation_refusal(Some(ok), Some(none)), None, "proven on exactly this code");
+        assert!(mutation_refusal(None, Some(none)).unwrap().contains("no mutation proof"));
+        assert!(mutation_refusal(Some("\nred x\n"), Some(none)).is_some(), "a proof without its tree proves nothing");
+        let blind = mutation_refusal(Some("t1\nred a\nblind crates/a/src/lib.rs:9 x\n"), Some(none)).unwrap();
+        assert!(blind.contains("blind crates/a/src/lib.rs:9"), "{blind}");
+        assert!(mutation_refusal(Some("t1\nunbuilt crates/a/src/lib.rs:9 x\n"), Some(none)).is_some());
+        let moved = mutation_refusal(Some(ok), Some(&["crates/a/src/lib.rs".to_string()])).unwrap();
+        assert!(moved.contains("changed since") && moved.contains("crates/a/src/lib.rs"), "{moved}");
+        assert!(mutation_refusal(Some(ok), None).unwrap().contains("cannot compare"));
+    }
 
     /// Sabotage (seen blind by assay, 2026-12-11): `build == Build::Forge` swapped, an own build got a forge.conf.
     #[test]

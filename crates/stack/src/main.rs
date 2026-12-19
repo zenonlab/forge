@@ -391,6 +391,19 @@ fn publish(args: &[String]) -> Result<i32, String> {
     if !gates_pass(&root, &c)? {
         return Err("REFUSED: the tree fails the gates (read above)".into());
     }
+    // A commit never waits for its mutation (2026-12-19): the publication refuses a tree its last proof did not cover.
+    let paths = stack_plan::mutate_paths(&std::fs::read_to_string(root.join("assay.conf")).unwrap_or_default());
+    if !paths.is_empty() {
+        let state = git(&root, &["rev-parse", "--git-dir"]).map(|d| root.join(d.trim()).join("assay").join("mutation-proof"));
+        let proof = state.and_then(|p| std::fs::read_to_string(p).ok());
+        let tree = proof.as_deref().and_then(|t| t.lines().next()).map(|t| t.trim().to_string()).unwrap_or_default();
+        let mut args = vec!["diff", "--name-only", tree.as_str(), "HEAD", "--"];
+        args.extend(paths.iter().map(String::as_str));
+        let changed = (!tree.is_empty()).then(|| git(&root, &args)).flatten().map(|o| o.lines().filter(|l| !l.trim().is_empty()).map(String::from).collect::<Vec<_>>());
+        if let Some(r) = stack_plan::mutation_refusal(proof.as_deref(), changed.as_deref()) {
+            return Err(r);
+        }
+    }
     // The public main's CI is READ before publishing on top of it (2026-12-17: admit's CI red for 4 publications,
     // seen by no one). Asked to GitHub through `gh` (the operator's read access); unreadable = refused, named.
     let slug = url.trim_end_matches(".git").trim_end_matches('/').rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
