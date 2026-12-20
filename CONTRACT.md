@@ -169,3 +169,12 @@ changing its clause in the same commit.
   CHANGE` with the same key (`forge_decide::build_key`: verb, packages, features, profile, target; `test` and
   `build --tests` alike), `rebuilt without a source change … arguments moved from … to …` otherwise. Tests:
   `a_build_key_keeps_what_decides_the_units_and_nothing_else`, `a_rebuild_with_no_newer_source_is_said_with_its_cause`.
+- F20. An installed binary has no stale copy (2026-12-20). `forge-mirrors.conf` beside the installed binary
+  (`forge_decide::MIRRORS_FILE`) lists the folders that keep copies, `<folder> | <command>` per line (`parse_mirrors`).
+  `forge --install` ends by comparing `<folder>/<binary>` with what it installed: absent or same bytes = nothing, otherwise the command
+  runs once and the copy is compared again; still different = `MIRROR STALE`, exit 4 (`mirror_step`). Test:
+  `a_mirror_is_refreshed_once_and_a_stale_one_after_it_fails_the_install`.
+- F21. A git pin moves by one command (2026-12-20). `stack bump <crate>` reads the published HEAD of the pin's url,
+  rewrites that one `rev` (`stack_plan::manifest_with_rev`), runs `cargo update -p <crate>` and checks the lock
+  builds that commit (`lock_builds`); any failure puts the manifest back. A pin moved by hand stays refused by
+  `stack check` (stale pin). Test: `a_pin_moves_to_the_published_commit_and_only_its_line_changes`.

@@ -632,6 +632,48 @@ pub fn stale_install(built_ms: u128, newest: Option<(u128, &str)>) -> Option<Str
     }
 }
 
+/// The file beside installed binaries that declares their MIRRORS: copies another installer keeps elsewhere
+/// (a service's protected copy), each with the command that refreshes it. Written by that installer, never by forge.
+pub const MIRRORS_FILE: &str = "forge-mirrors.conf";
+
+/// One mirror: `<folder> | <program> [<arg>...]` (arguments split on whitespace; a folder may hold spaces).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mirror {
+    pub folder: String,
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+/// Reads `MIRRORS_FILE`: one mirror per line, `#` comments and blank lines skipped; a line without its folder or
+/// its refresh command is refused BY NAME (a mirror nobody can refresh would stay stale in silence).
+pub fn parse_mirrors(text: &str) -> Result<Vec<Mirror>, String> {
+    let mut out = Vec::new();
+    for (n, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (folder, cmd) = line.split_once(" | ").ok_or_else(|| format!("{MIRRORS_FILE}:{}: `<folder> | <refresh command>`", n + 1))?;
+        let mut words = cmd.split_whitespace().map(String::from);
+        let program = words.next().ok_or_else(|| format!("{MIRRORS_FILE}:{}: no refresh command", n + 1))?;
+        if folder.trim().is_empty() {
+            return Err(format!("{MIRRORS_FILE}:{}: no folder", n + 1));
+        }
+        out.push(Mirror { folder: folder.trim().to_string(), program, args: words.collect() });
+    }
+    Ok(out)
+}
+
+/// What `forge --install` does with one mirror after installing `file`: `None` = nothing (the mirror does not keep
+/// this binary, or it is already the same bytes); `Some(true)` = run its refresh command; after the refresh, a
+/// mirror still different is a FAILED install (`Some(false)`): never a stale copy left in silence.
+pub fn mirror_step(holds_file: bool, same_bytes: bool, refreshed: bool) -> Option<bool> {
+    if !holds_file || same_bytes {
+        return None;
+    }
+    Some(!refreshed)
+}
+
 /// `forge --install`: which names of the destination folder are old copies of `file` (made by
 /// `aside_name`, or by hand under the same shape: `<stem>.old-<anything><ext>`). Every one is removed;
 /// the OS refuses the ones a process still holds (Windows), which are then kept and said, never guessed.
@@ -1296,5 +1338,18 @@ mod park_brute_force_tests {
             if got.is_empty() { none += 1 } else { some += 1 }
         }
         assert!(none > 1_000 && some > 1_000, "both answers drawn often: {none} kept all, {some} evicted");
+    }
+
+    #[test]
+    fn a_mirror_is_refreshed_once_and_a_stale_one_after_it_fails_the_install() {
+        let m = parse_mirrors("# service copy\nservice copy/forge | powershell -File refresh.ps1 -Fast\n\n").unwrap();
+        assert_eq!(m, vec![Mirror { folder: "service copy/forge".into(), program: "powershell".into(), args: vec!["-File".into(), "refresh.ps1".into(), "-Fast".into()] }]);
+        assert!(parse_mirrors("service/forge\n").unwrap_err().contains(":1:"), "a mirror without its refresh command is refused");
+        assert!(parse_mirrors("service | \n").is_err());
+        assert!(parse_mirrors(" | refresh\n").is_err());
+        assert_eq!(mirror_step(false, false, false), None, "a mirror that does not keep this binary is left alone");
+        assert_eq!(mirror_step(true, true, false), None, "already the same bytes: nothing to do");
+        assert_eq!(mirror_step(true, false, false), Some(true), "different: refresh it");
+        assert_eq!(mirror_step(true, false, true), Some(false), "still different after its refresh: the install fails");
     }
 }

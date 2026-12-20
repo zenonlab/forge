@@ -52,6 +52,11 @@ door, compiled into it (no daemon, nothing to install apart), and the door is th
 Why: no page file means the commit limit is the RAM; the PC logged 7 « virtual memory exhausted » events on
 06/12 (RAM drive 5.2-8.6 GB, WSL 6.2-9.4 GB, an agent 3.4 GB) and froze twice: each tool watched alone, nobody
 added the maxima. Watching cannot prove anything (a build commits GBs between two looks); an addition can.
+- [ ] ONE COMMAND MOVES A PINNED DEPENDENCY THROUGH THE FLEET (20/12, paid: forge published twice on an older admit
+      after a by-hand `rev` move; stale pins are now refused by `stack`, the by-hand chain is not gone): `stack release`
+      publishes the dependency, writes its PUBLISHED commit into every dependent's manifest and lock (cargo itself,
+      `cargo update -p <crate> --precise`), proves, publishes and installs each dependent, then checks every installed
+      copy is the same binary; done when moving admit into forge is that one command and no step is typed by hand.
 - [x] The door is `admit` (zenonlab/admit, its own repository, std only, CI Linux + macOS + Windows + a root
       Linux job proving the systemd ceiling): `admit::run` starts a job only if memory left covers every
       running job's ceiling + every reserved process + the job's ceiling + the floor, then the kernel holds it

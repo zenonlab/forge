@@ -486,6 +486,36 @@ fn publish(args: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
+/// `stack bump <crate>`: moves a git-pinned dependency to the commit its remote PUBLISHES (`git ls-remote <url> HEAD`,
+/// never a local hash: a published commit differs from the local one), writes that `rev` in the root manifest, then
+/// lets CARGO write the lock (`cargo update -p <crate>`) and checks the lock builds exactly that commit.
+/// WARNING: never edit `rev` or the lock by hand again (2026-12-20: forge published twice on an older admit).
+fn bump(args: &[String]) -> Result<i32, String> {
+    let krate = args.first().ok_or("REFUSED: name the crate to move (stack bump <crate>)")?;
+    let root = repo_root()?;
+    let manifest = root_manifest(&root).ok_or("REFUSED: no Cargo.toml here")?;
+    let text = std::fs::read_to_string(&manifest).map_err(|e| format!("REFUSED: {} unreadable ({e})", manifest.display()))?;
+    let (_, url, old) = stack_plan::git_pin(&text, krate).ok_or_else(|| format!("REFUSED: {krate} is not pinned by `git` + `rev` in {}", manifest.display()))?;
+    let dir = manifest.parent().unwrap_or(&root);
+    let remote = git(dir, &["ls-remote", &url, "HEAD"]).ok_or_else(|| format!("REFUSED: git ls-remote {url} failed"))?;
+    let new = stack_plan::published_head(&remote).ok_or_else(|| format!("REFUSED: {url} publishes no HEAD commit"))?;
+    let lock = dir.join("Cargo.lock");
+    let built = |rev: &str| std::fs::read_to_string(&lock).is_ok_and(|l| stack_plan::lock_builds(&l, &url, rev));
+    if stack_plan::bump_done(&old, &new, built(&new)) {
+        say(&format!("{krate} already pins and builds the published {new}"));
+        return Ok(0);
+    }
+    let moved = stack_plan::manifest_with_rev(&text, krate, &new).ok_or("REFUSED: the pin line could not be rewritten")?;
+    std::fs::write(&manifest, moved).map_err(|e| format!("REFUSED: {} unwritable ({e})", manifest.display()))?;
+    let ok = Command::new("cargo").args(["update", "-q", "-p", krate]).current_dir(dir).stdin(Stdio::null()).status().is_ok_and(|s| s.success());
+    if stack_plan::bump_holds(ok, built(&new)) {
+        say(&format!("{krate}: {old} -> {new} (published), Cargo.lock written by cargo"));
+        return Ok(0);
+    }
+    let _ = std::fs::write(&manifest, &text);
+    Err(format!("REFUSED: cargo did not resolve {krate} to {new} (manifest put back; the lock may need `cargo update -p {krate}`)"))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
@@ -493,8 +523,9 @@ fn main() {
         Some("check") => check(),
         Some("hook") => hook(&args[1..]),
         Some("publish") => publish(&args[1..]),
+        Some("bump") => bump(&args[1..]),
         Some("fleet") => fleet(&args[1..]),
-        _ => Err("usage: stack install --public|--private [--build-own <reason>] | stack check | stack hook <pre-commit|commit-msg file> | stack publish <message file> | stack fleet [--hook] [--exceptions <file>] <folder>...".into()),
+        _ => Err("usage: stack install --public|--private [--build-own <reason>] | stack check | stack hook <pre-commit|commit-msg file> | stack publish <message file> | stack bump <crate> | stack fleet [--hook] [--exceptions <file>] <folder>...".into()),
     };
     std::process::exit(match r {
         Ok(c) => c,

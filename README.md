@@ -14,7 +14,10 @@ what the others left on the RAM disk, so nobody could evict what sleeps, and eve
     forge --install <bin> <folder>   copies target/release/<bin> into <folder>: the installed one renamed aside,
                                      every old copy the OS lets go of removed, the held ones said; refused (4)
                                      when a source of the project (.rs, Cargo.toml/lock) is newer than it;
-                                     installing forge completes the machine file beside it (--fill-machine)
+                                     installing forge completes the machine file beside it (--fill-machine);
+                                     a `forge-mirrors.conf` beside the installed binary names the copies
+                                     elsewhere (`<folder> | <command>` per line): a copy that differs is refreshed
+                                     by its command once, still different = MIRROR STALE, exit 4
     forge --fill-machine <file>      adds every optional key the machine file lacks, OFF, and says which;
                                      a required key missing is a named refusal
     forge --check                    the settings read whole
@@ -141,6 +144,7 @@ Then write `forge-machine.conf` beside the forge executable (keys below) for thi
 ## stack: what every Rust project carries
     stack install --public | --private [--build-own "<reason>"]   once, in a new Rust project
     stack check                                                   red while a piece is missing
+    stack bump <crate>                                            moves a git pin to its published HEAD
     stack fleet [--hook] [--exceptions <file>] <folder>...        every Rust repository under the folders
 `stack.conf` (closed keys) declares visibility, the shared gates (`assay gates`) run before every commit,
 the commit language and the build (forge, or a declared own script). `gates all`, or `gates all except a,b
@@ -155,6 +159,8 @@ library (rendering, parsing) is several times faster. `stack check` is red witho
 `opt-level = 0 # libraries-debug: <reason>`, to debug inside a library.
 A git dependency pinned to a full commit (`rev = "<40 hex>"`) whose `Cargo.lock` builds another commit (the one
 after `#`) is red for `stack check` and refused by the pre-commit hook: a `rev` moved by hand builds the old code.
+`stack bump <crate>` is the one way to move such a pin: it reads the published HEAD (`git ls-remote`), rewrites
+that one `rev`, runs `cargo update -p <crate>`, checks the lock builds it, and puts the manifest back on failure.
 Linux binaries from a Windows machine: `forge --conf forge-linux.conf build --release -q -p stack` (runs
 `tools/build-linux.sh` in the Linux of `linux`, target in memory).
 `stack fleet` runs `stack check` on every git repository tracking a Cargo.toml directly under the folders,

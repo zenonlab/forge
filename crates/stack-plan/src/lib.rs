@@ -247,6 +247,63 @@ pub fn stale_git_pins(lock: &str) -> Vec<String> {
     out
 }
 
+/// The manifest line that pins `krate` to a git commit: `krate = { git = "<url>", rev = "<rev>", ... }`.
+/// Returns (line index, url, rev). `None`: the crate is not pinned by git in this manifest.
+pub fn git_pin(manifest: &str, krate: &str) -> Option<(usize, String, String)> {
+    let quoted = |line: &str, key: &str| -> Option<String> {
+        let at = line.find(&format!("{key} = \""))? + key.len() + 4;
+        Some(line[at..].split('"').next()?.to_string())
+    };
+    manifest.lines().enumerate().find_map(|(i, raw)| {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        let (name, rest) = line.split_once('=')?;
+        if name.trim() != krate || !rest.trim_start().starts_with('{') {
+            return None;
+        }
+        Some((i, quoted(rest, "git")?, quoted(rest, "rev")?))
+    })
+}
+
+/// The manifest with `krate`'s git `rev` set to `rev` (that one line, every other byte kept). `None`: not pinned.
+/// WARNING: the lock is never written here: cargo resolves it (`stack bump`), a hand-written lock builds old code.
+pub fn manifest_with_rev(manifest: &str, krate: &str, rev: &str) -> Option<String> {
+    let (i, _, old) = git_pin(manifest, krate)?;
+    let mut out = String::with_capacity(manifest.len());
+    for (n, line) in manifest.split_inclusive('\n').enumerate() {
+        if n == i {
+            out.push_str(&line.replacen(&format!("rev = \"{old}\""), &format!("rev = \"{rev}\""), 1));
+        } else {
+            out.push_str(line);
+        }
+    }
+    Some(out)
+}
+
+/// The commit a remote publishes, read from `git ls-remote <url> HEAD`: the full hash on the `HEAD` line.
+pub fn published_head(ls_remote: &str) -> Option<String> {
+    ls_remote.lines().find_map(|l| {
+        let (hash, name) = l.split_once(char::is_whitespace)?;
+        (name.trim() == "HEAD" && hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hash.to_string())
+    })
+}
+
+/// Whether the lock builds exactly `rev` for the pin from `url` (`source = "git+<url>?rev=<rev>#<rev>"`).
+pub fn lock_builds(lock: &str, url: &str, rev: &str) -> bool {
+    lock.contains(&format!("source = \"git+{url}?rev={rev}#{rev}\""))
+}
+
+/// Whether `stack bump` has nothing to do: the manifest already pins the published commit AND the lock builds it.
+/// A right `rev` with a stale lock still moves (2026-12-20: only `rev` was rewritten, cargo kept the old commit).
+pub fn bump_done(pinned: &str, published: &str, lock_builds_published: bool) -> bool {
+    pinned == published && lock_builds_published
+}
+
+/// Whether a bump holds: cargo succeeded AND the lock now builds the published commit. Either one missing puts the
+/// manifest back: a pin cargo did not follow is the stale lock this command exists to prevent.
+pub fn bump_holds(cargo_ok: bool, lock_builds_published: bool) -> bool {
+    cargo_ok && lock_builds_published
+}
+
 /// The pre-commit verdict: the common gates green AND no stale git pin (`stale_git_pins`). Never one without the other.
 pub fn pre_commit_passes(gates_green: bool, stale_pins: &[String]) -> bool {
     gates_green && stale_pins.is_empty()
@@ -805,5 +862,40 @@ mod tests {
         assert!(pre_commit_passes(true, &[]));
         assert!(!pre_commit_passes(true, &stale), "a stale pin refuses even with green gates");
         assert!(!pre_commit_passes(false, &[]), "red gates refuse even with a clean lock");
+    }
+
+    #[test]
+    fn a_pin_moves_to_the_published_commit_and_only_its_line_changes() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let m = format!("[workspace.dependencies]\nadmit = {{ git = \"https://h/o/admit\", rev = \"{a}\" }} # pinned\nother = {{ path = \"x\" }}\nadmitx = {{ git = \"https://h/o/x\", rev = \"{a}\" }}\n");
+        assert_eq!(git_pin(&m, "admit"), Some((1, "https://h/o/admit".into(), a.clone())));
+        assert_eq!(git_pin(&m, "other"), None, "a path dependency is no git pin");
+        assert_eq!(git_pin(&m, "nothing"), None);
+        let moved = manifest_with_rev(&m, "admit", &b).unwrap();
+        assert_eq!(moved, m.replacen(&a, &b, 1), "only the named crate's rev moves, comment and other lines kept");
+        assert_eq!(git_pin(&moved, "admitx").unwrap().2, a, "a crate whose name starts the same is untouched");
+        assert_eq!(manifest_with_rev(&m, "other", &b), None);
+        assert_eq!(published_head(&format!("{b}\tHEAD\n{a}\trefs/heads/main\n")), Some(b.clone()));
+        assert_eq!(published_head(&format!("{a}\trefs/heads/main\n")), None, "only HEAD is the published commit");
+        assert_eq!(published_head("abc\tHEAD\n"), None, "a short hash is never taken");
+        let lock = format!("source = \"git+https://h/o/admit?rev={b}#{b}\"\n");
+        assert!(lock_builds(&lock, "https://h/o/admit", &b));
+        assert!(!lock_builds(&lock.replace(&format!("#{b}"), &format!("#{a}")), "https://h/o/admit", &b), "a stale commit after # is not built");
+    }
+
+    #[test]
+    fn a_bump_stops_only_when_the_published_commit_is_pinned_and_built() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        assert!(bump_done(&b, &b, true), "pinned and built: nothing to do");
+        assert!(!bump_done(&b, &b, false), "the right rev with a stale lock still moves");
+        assert!(!bump_done(&a, &b, true), "an older pin moves");
+    }
+
+    #[test]
+    fn a_bump_is_kept_only_when_cargo_built_the_published_commit() {
+        assert!(bump_holds(true, true));
+        assert!(!bump_holds(true, false), "cargo succeeded on another commit: put the manifest back");
+        assert!(!bump_holds(false, true), "cargo failed: put the manifest back");
     }
 }

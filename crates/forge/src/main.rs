@@ -159,6 +159,41 @@ fn install(s: &Settings, binary: &str, folder: &Path) -> i32 {
     if !kept.is_empty() {
         println!("forge: kept, still held: {}", kept.join(", "));
     }
+    refresh_mirrors(folder, &file, &dest)
+}
+
+/// Every mirror declared beside the install (`forge_decide::MIRRORS_FILE`) that keeps `file` ends with the same bytes
+/// as `dest`: refreshed by its own command when it differs, checked again after. 2026-12-20: the service's protected
+/// copy of forge stayed stale until a hand-run reinstall; its event log said so and nobody read it.
+/// WARNING: never skip the check after the refresh (a refresh that fails quietly is the same silence).
+fn refresh_mirrors(folder: &Path, file: &str, dest: &Path) -> i32 {
+    let listed = folder.join(forge_decide::MIRRORS_FILE);
+    let Ok(text) = std::fs::read_to_string(&listed) else { return 0 };
+    let mirrors = match forge_decide::parse_mirrors(&text) {
+        Ok(m) => m,
+        Err(e) => {
+            say(&format!("--install: {e} ({})", listed.display()));
+            return REFUSED;
+        }
+    };
+    let mine = std::fs::read(dest).unwrap_or_default();
+    for m in mirrors {
+        let copy = Path::new(&m.folder).join(file);
+        let same = || std::fs::read(&copy).is_ok_and(|b| b == mine);
+        let mut refreshed = false;
+        while let Some(run) = forge_decide::mirror_step(copy.is_file(), same(), refreshed) {
+            if !run {
+                say(&format!("--install: MIRROR STALE: {} differs from {} after its refresh ({})", copy.display(), dest.display(), listed.display()));
+                return REFUSED;
+            }
+            println!("forge: refreshing the mirror {} ({} {})", copy.display(), m.program, m.args.join(" "));
+            let st = std::process::Command::new(&m.program).args(&m.args).stdin(std::process::Stdio::null()).status();
+            if !st.as_ref().is_ok_and(|s| s.success()) {
+                say(&format!("--install: the refresh of {} failed ({st:?})", copy.display()));
+            }
+            refreshed = true;
+        }
+    }
     0
 }
 
