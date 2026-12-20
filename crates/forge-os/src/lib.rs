@@ -1450,7 +1450,6 @@ mod names {
             fn CreatePipe(read: *mut isize, write: *mut isize, attributes: *const Security, size: u32) -> i32;
             fn GetStdHandle(which: u32) -> isize;
             fn SetStdHandle(which: u32, handle: isize) -> i32;
-            fn CloseHandle(handle: isize) -> i32;
         }
         const STD_ERROR: u32 = -12i32 as u32;
         let attributes = Security { len: std::mem::size_of::<Security>() as u32, descriptor: std::ptr::null_mut(), inherit: 1 };
@@ -1466,7 +1465,7 @@ mod names {
         let pid = super::start_outliving(&words, "unused");
         unsafe {
             SetStdHandle(STD_ERROR, before);
-            CloseHandle(write);
+            drop(std::fs::File::from_raw_handle(write as _)); // closes our write end
         }
         let pid = pid.expect("the keeper starts");
         let started = std::time::Instant::now();
