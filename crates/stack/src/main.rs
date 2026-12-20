@@ -44,6 +44,14 @@ fn root_manifest(root: &Path) -> Option<PathBuf> {
     workdir(root).map(|w| root.join(w).join("Cargo.toml"))
 }
 
+/// The stale git pins of the lock beside `manifest` (`stack_plan::stale_git_pins`); no lock = nothing pinned yet.
+fn stale_pins_at(manifest: &Path) -> Vec<String> {
+    let lock = manifest.with_file_name("Cargo.lock");
+    std::fs::read_to_string(&lock)
+        .map(|t| stack_plan::stale_git_pins(&t).into_iter().map(|s| format!("{s}: rewrite the commit after `#` too (git dependency moved by hand)")).collect())
+        .unwrap_or_default()
+}
+
 fn hooks_dir(root: &Path) -> Option<PathBuf> {
     git(root, &["config", "core.hooksPath"]).filter(|s| !s.is_empty()).map(|p| root.join(p))
 }
@@ -244,6 +252,7 @@ fn missing_at(root: &Path) -> (Vec<String>, Vec<String>) {
         },
     }
     if let Some(m) = root_manifest(&root) {
+        missing.extend(stale_pins_at(&m));
         let c = m.with_file_name(".cargo").join("config.toml");
         match stack_plan::warnings(std::fs::read_to_string(&c).ok().as_deref()) {
             stack_plan::Warnings::Denied => {}
@@ -322,7 +331,13 @@ fn hook(args: &[String]) -> Result<i32, String> {
             say(stack_plan::BENCH_MISSING);
             Ok(1)
         }
-        Some("pre-commit") => Ok(if gates_pass(&root, &c)? { 0 } else { 1 }),
+        Some("pre-commit") => {
+            let stale = root_manifest(&root).map(|m| stale_pins_at(&m)).unwrap_or_default();
+            for s in &stale {
+                say(&format!("REFUSED: {s}"));
+            }
+            Ok(if stack_plan::pre_commit_passes(gates_pass(&root, &c)?, &stale) { 0 } else { 1 })
+        }
         Some("commit-msg") => {
             let file = args.get(1).ok_or("REFUSED: commit-msg needs the message file")?;
             if !c.english_commits {

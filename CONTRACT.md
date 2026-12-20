@@ -123,7 +123,7 @@ changing its clause in the same commit.
   successful build through `forge_os::record_own_growth` alone, never the drive's free space that every other build also
   moves, never lowered, 0 included; a build whose disk lives inside its own ceiling is never held a
   RAM-disk floor beside it: twice what it measured, 0 included). The build carries the machine's `priority` (admit rank, always
-  yielding): a more important job waiting at the door makes it give way within a watch turn, and it starts again
+  yielding): a more important job waiting at the door makes it give way AT ONCE (woken by the kernel: the ask is a ledger write, admit `LedgerWake`; floors stay judged once a second), and it starts again
   once that job is done. It names the door jobs it NEEDS (`needs`, admit `Request::needs`): a lease holding its
   own build zone is never asked to stop for it, even while it waits (2026-12-19: a waiting build released its own
   zone, refilled it, then waited 3 h for the room it took). Tests: `forge-config::needs_names_the_door_jobs_a_build_needs`,

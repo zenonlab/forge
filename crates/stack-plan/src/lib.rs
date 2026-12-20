@@ -225,6 +225,33 @@ pub fn dev_libraries(manifest: &str) -> DevLibraries {
     DevLibraries::Missing
 }
 
+/// Every git dependency pinned to a full commit (`rev = "<40 hex>"`) whose `Cargo.lock` builds ANOTHER commit
+/// (`source = "git+<url>?rev=<R>#<C>"`, C != R): one line per such pin. Paid 2026-12-20: forge was published
+/// twice saying it moved admit's `rev`, while its lock still built the older admit (only `rev=` had been
+/// rewritten, never the commit after `#`; cargo trusts the lock while the `rev` text matches).
+/// WARNING: never judged by cargo itself here (a `cargo` run per commit costs seconds): the lock's own text.
+pub fn stale_git_pins(lock: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in lock.lines() {
+        let Some(src) = raw.trim().strip_prefix("source = \"git+").and_then(|s| s.strip_suffix('"')) else { continue };
+        let Some((url_rev, built)) = src.split_once('#') else { continue };
+        let Some((url, rev)) = url_rev.split_once("?rev=") else { continue };
+        let full = rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit());
+        if full && rev != built {
+            let line = format!("{url} pins rev {rev} but Cargo.lock builds {built}");
+            if !out.contains(&line) {
+                out.push(line);
+            }
+        }
+    }
+    out
+}
+
+/// The pre-commit verdict: the common gates green AND no stale git pin (`stale_git_pins`). Never one without the other.
+pub fn pre_commit_passes(gates_green: bool, stale_pins: &[String]) -> bool {
+    gates_green && stale_pins.is_empty()
+}
+
 /// Where the project's build warnings are judged: cargo's own setting `build.warnings`, read by EVERY cargo run in
 /// the project (forge locally, the CI's plain `cargo`). Measured 2026-12-20 on cargo 1.99: `deny` stops the build on
 /// a warning of the project's own crates, and unlike `RUSTFLAGS=-D warnings` it never invalidates the cache.
@@ -759,5 +786,24 @@ mod tests {
         assert_eq!(manifest_with_dev_libraries(sec).unwrap(), "[profile.dev.package.\"*\"]\nopt-level = 3\ndebug = false\n[profile.release]\nlto = true\n");
         assert_eq!(manifest_with_dev_libraries("[profile.dev.package.\"*\"]\nopt-level = 3\n"), None);
         assert_eq!(manifest_with_dev_libraries("[profile.dev.package.\"*\"]\nopt-level = 0\n"), None, "never overwrites a 0: check names it");
+    }
+
+    #[test]
+    fn a_git_pin_is_stale_when_the_lock_builds_another_commit() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let lock = |r: &str, c: &str| format!("[[package]]\nname = \"x\"\nsource = \"git+https://h/o/x?rev={r}#{c}\"\n[[package]]\nname = \"y\"\nsource = \"git+https://h/o/x?rev={r}#{c}\"\n");
+        assert!(stale_git_pins(&lock(&a, &a)).is_empty(), "rev and built commit agree");
+        assert_eq!(stale_git_pins(&lock(&a, &b)), vec![format!("https://h/o/x pins rev {a} but Cargo.lock builds {b}")], "one line per pin, never per crate");
+        assert!(stale_git_pins(&lock("v1", &b)).is_empty(), "a short rev or a tag resolves to another text by design");
+        assert!(stale_git_pins("source = \"registry+https://github.com/rust-lang/crates.io-index\"\n").is_empty());
+    }
+
+    #[test]
+    fn a_commit_passes_only_with_green_gates_and_no_stale_pin() {
+        let stale = vec!["x pins rev a but Cargo.lock builds b".to_string()];
+        assert!(pre_commit_passes(true, &[]));
+        assert!(!pre_commit_passes(true, &stale), "a stale pin refuses even with green gates");
+        assert!(!pre_commit_passes(false, &[]), "red gates refuse even with a clean lock");
     }
 }

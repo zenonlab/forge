@@ -153,6 +153,8 @@ It also optimises every third-party library in development (`[profile.dev.packag
 the root manifest, an existing `opt-level` never overwritten): our crates stay a fast debug build, a test that runs a
 library (rendering, parsing) is several times faster. `stack check` is red without it; the one exception is
 `opt-level = 0 # libraries-debug: <reason>`, to debug inside a library.
+A git dependency pinned to a full commit (`rev = "<40 hex>"`) whose `Cargo.lock` builds another commit (the one
+after `#`) is red for `stack check` and refused by the pre-commit hook: a `rev` moved by hand builds the old code.
 Linux binaries from a Windows machine: `forge --conf forge-linux.conf build --release -q -p stack` (runs
 `tools/build-linux.sh` in the Linux of `linux`, target in memory).
 `stack fleet` runs `stack check` on every git repository tracking a Cargo.toml directly under the folders,

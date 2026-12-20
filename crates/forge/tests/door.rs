@@ -391,6 +391,11 @@ fn eater() {
         }
         return;
     }
+    // `ledger-wait`: waits for a ledger change (`ADMIT_LEDGER`) at most 30 s, then exits 0.
+    if std::env::var(ROLE).is_ok_and(|r| r == "ledger-wait") {
+        forge_os::TreeGuard::wait_ledger_change(std::time::Duration::from_secs(30));
+        std::process::exit(0);
+    }
     // `ask:<MB>`: a job that matters more (priority 2) asks the door for all the room but <MB>, then exits 0.
     if let Ok(r) = std::env::var(ROLE)
         && let Some(spare) = r.strip_prefix("ask:")
@@ -606,6 +611,35 @@ fn a_build_gives_way_to_a_more_important_job_and_starts_again_after_it() {
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     assert!(said(&o).contains("GAVE WAY: ai answer matters more"), "{}", said(&o));
     let _ = std::fs::remove_file(forge_os::need_file(project(&lock)));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// 2026-12-20 (pass 1797791380: a bench copy waited 568 ms for a build that looked once a second): the build's
+/// loop is woken by a ledger write (an ask to give way IS one), never only at its watch turn. The waiter is
+/// given 30 s; a write must end its wait long before.
+#[test]
+fn a_ledger_write_wakes_a_build_waiting_on_the_ledger_at_once() {
+    let d = scratch("ledger-wake");
+    let ledger = d.join("admit-ledger");
+    std::fs::create_dir_all(&ledger).unwrap();
+    let me = std::env::current_exe().unwrap();
+    let start = std::time::Instant::now();
+    let mut waiter = Command::new(&me).args(["--exact", "eater", "--quiet"]).env(ROLE, "ledger-wait").env("ADMIT_LEDGER", &ledger).spawn().unwrap();
+    // Written again and again: the waiter may start watching after the first write (bounded at 5 s).
+    let mut n = 0;
+    let code = loop {
+        if let Some(s) = waiter.try_wait().unwrap() {
+            break s.code();
+        }
+        if start.elapsed() > std::time::Duration::from_secs(5) {
+            let _ = waiter.kill();
+            panic!("a ledger write never woke the waiter (still waiting after 5 s of writes)");
+        }
+        n += 1;
+        std::fs::write(ledger.join(format!("w{n}")), "").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(code, Some(0));
     let _ = std::fs::remove_dir_all(&d);
 }
 

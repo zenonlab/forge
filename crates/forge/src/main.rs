@@ -880,9 +880,19 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // once a second to judge the floors, the pressure and the budget (the only legitimate timer: running
         // vs stuck cannot be decided).
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(child.wait().map(|st| st.code().unwrap_or(1)).unwrap_or(1));
+        // 🛑 An ask to give way is a ledger write: the kernel wakes this loop at once (`None`), never the
+        // once-a-second turn (2026-12-20: a bench copy of rank 2 waited 568 ms behind such a look).
+        let wake = tx.clone();
+        std::thread::spawn(move || loop {
+            forge_os::TreeGuard::wait_ledger_change(WATCH_EVERY);
+            if wake.send(None).is_err() {
+                break;
+            }
         });
+        std::thread::spawn(move || {
+            let _ = tx.send(Some(child.wait().map(|st| st.code().unwrap_or(1)).unwrap_or(1)));
+        });
+        let mut last_turn = Instant::now();
         let mut grace_used = false;
         let mut lowest = adm.start_ram;
         let mut crowded = !adm.alone;
@@ -891,7 +901,8 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         let mut hit = false;
         let end = |guard: &mut forge_os::TreeGuard, m: &str| {
             guard.stop();
-            let _ = rx.recv_timeout(Duration::from_secs(5));
+            let until = Instant::now() + Duration::from_secs(5);
+            while let Ok(None) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {}
             guard.release();
             say(m);
             journal(s, m);
@@ -899,10 +910,15 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         let turn = loop {
             let left = budget.saturating_sub(first.elapsed().saturating_sub(waited));
             match rx.recv_timeout(left.min(WATCH_EVERY)) {
-                Ok(c) => break Ok(c),
+                Ok(Some(c)) => break Ok(c),
+                // Woken by the ledger: only an ask to give way is judged before the turn is due (the floors stay
+                // judged once a second, whatever the ledger does).
+                Ok(None) if last_turn.elapsed() < WATCH_EVERY && guard.asked_to_yield().is_none() => continue,
+                Ok(None) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Ok(1),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             }
+            last_turn = Instant::now();
             // Linux reads the hit only while the scope lives: asked every watch turn (Windows keeps it).
             hit |= guard.hit_ceiling();
             if forge_decide::over_budget(first.elapsed(), waited, budget) {

@@ -600,6 +600,13 @@ impl TreeGuard {
         self.hold.as_ref().and_then(admit::Hold::asked_to_yield)
     }
 
+    /// Blocks until the door's ledger changes (an ask to give way is a ledger write, signalled by the kernel) or
+    /// `most` passes. 🛑 The build's loop is woken by this, never by its watch turn alone (2026-12-20: 568 ms
+    /// waited by a bench copy for a build that looked once a second).
+    pub fn wait_ledger_change(most: std::time::Duration) {
+        admit::LedgerWake::new().wait(&[], most);
+    }
+
     /// Stops the build's whole tree, and only it.
     pub fn stop(&self) {
         stop_tree(self.tree);
