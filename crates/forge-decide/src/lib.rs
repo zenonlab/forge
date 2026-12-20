@@ -305,6 +305,17 @@ pub fn ceiling(need: Option<Need>, reserved_mb: u64, room_mb: u64) -> (u64, u64)
     }
 }
 
+/// The range asked again after a build failed AT `hit_mb` (this run): its floor is half as much again as the
+/// ceiling that failed, never at or under it. 🛑 2026-12-20: the coquille failed 8 times in a row at ~4.4 GB, its
+/// need « grown » to 13 GB, because the floor (its jobs only, never its RAM disk: 09/12) fell back under the
+/// ceiling that had just failed and the door gave that floor again: an endless loop of the same failure. Now the
+/// door gives more or the build waits for it (a bounded wait: wait-limit-s).
+pub fn above_hit((min_mb, max_mb): (u64, u64), hit_mb: Option<u64>) -> (u64, u64) {
+    let Some(h) = hit_mb else { return (min_mb, max_mb) };
+    let min = min_mb.max(h.saturating_add(h / 2));
+    (min, max_mb.max(min))
+}
+
 /// The need after a build failed AT its ceiling (the door says it hit it): its whole is twice that ceiling,
 /// so the next turn asks for more. ⚠️ Written ONLY on a hit: any other failure measures nothing.
 /// The `jobs` jobs together held more than the ceiling, so ONE job is deemed to need twice its share
@@ -622,6 +633,15 @@ mod install_tests {
 #[cfg(test)]
 mod ceiling_tests {
     use super::*;
+
+    #[test]
+    fn a_build_never_starts_again_at_the_ceiling_it_just_failed_at() {
+        assert_eq!(above_hit((4_400, 26_000), None), (4_400, 26_000));
+        assert_eq!(above_hit((4_400, 26_000), Some(4_426)), (6_639, 26_000), "the same failure again: an endless loop");
+        assert_eq!(above_hit((8_000, 26_000), Some(4_426)), (8_000, 26_000), "a floor already above stays");
+        assert_eq!(above_hit((4_400, 5_000), Some(4_426)), (6_639, 6_639), "a max under the new floor rises to it");
+        assert!(above_hit((1, 2), Some(u64::MAX)).0 == u64::MAX, "never an overflow");
+    }
 
     #[test]
     fn a_ram_disk_target_is_held_beside_the_ceiling() {

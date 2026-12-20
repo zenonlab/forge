@@ -640,6 +640,8 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
     // (cargo keeps what it compiled: nothing is lost but the crates in flight).
     // Asked the arbiter again once make-room freed memory (see the door's refusal below): once per build.
     let mut readmitted = false;
+    // The ceiling this run last failed AT: never asked again at or under it (forge_decide::above_hit).
+    let mut last_hit: Option<u64> = None;
     let code = loop {
         let mut env: Vec<(&str, String)> = forge_decide::OWNED_ENV.iter().map(|v| (*v, tmp.clone())).collect();
         env.push(("CARGO_TARGET_DIR", target.to_string_lossy().into_owned()));
@@ -677,6 +679,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // ⚠️ The door is asked WITHOUT waiting first: forge's arithmetic and the door's may disagree (the door
         // also counts a WSL VM inside vmmemWSL), and a silent wait there held the place for 18 min behind an
         // idle bench VM (2026-12-07). Refused ⇒ SAID, make-room run while the door still refuses, then wait.
+        adm.ceiling = forge_decide::above_hit(adm.ceiling, last_hit);
         let asked = forge_os::start(&job, adm.ceiling, beside, s.priority, false, adm.jobs, &needs, program, &args, &work, &env, wsl_unit.as_deref());
         let started = match asked {
             // ⚠️ Cores held by builds or work at least as important: WAIT for them (the kernel wakes the door at their
@@ -870,6 +873,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             // The runner's own word counts too (`ceiling-exit`): a WSL build is killed in its scope, out of sight.
             Ok(code) if code != 0 && (hit || s.ceiling_exit == Some(code)) => {
                 let at = guard.ceiling_mb().unwrap_or(adm.ceiling.1);
+                last_hit = Some(at);
                 // What its RAM disk took when it was stopped (the runner reports it on its ceiling-exit too): that
                 // part grows the disk, never the jobs (forge_decide::grown_need).
                 let disk_at_hit = std::fs::read_to_string(&report).ok().and_then(|t| forge_decide::parse_report(&t).ok()).and_then(|r| r.ram_disk_mb);
