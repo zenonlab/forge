@@ -308,3 +308,5 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
   (a `#[cfg(test)]` module is not in the release graph), so the binary keeps its old time and `--install` refuses it
   forever ("older than ...tests.rs"). Done when the freshness check compares against cargo's own release
   fingerprint (or the dep-info `.d` file of the binary) instead of every source time.
+- [ ] stack publish can run past the 10 s command rule (2026-12-20: CI read + gates + push on one call, no timeout allowed in front). Done when publish returns within 10 s and its slow part (CI wait, push) ends in a background job the caller waits for by its event.
+- [ ] Two builds started together: the second gave up at 600 s (wait-limit-s) instead of starting once the first ended (2026-12-20). Done when a test starts two builds of the same project together and the second starts as soon as the first exits, never at the limit.
