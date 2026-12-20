@@ -225,6 +225,83 @@ pub fn dev_libraries(manifest: &str) -> DevLibraries {
     DevLibraries::Missing
 }
 
+/// Where the project's build warnings are judged: cargo's own setting `build.warnings`, read by EVERY cargo run in
+/// the project (forge locally, the CI's plain `cargo`). Measured 2026-12-20 on cargo 1.99: `deny` stops the build on
+/// a warning of the project's own crates, and unlike `RUSTFLAGS=-D warnings` it never invalidates the cache.
+/// WARNING: never a forge flag or a CI-only `RUSTFLAGS` again: the CI refused warnings the local build let through.
+pub const WARNINGS_CONFIG: &str = ".cargo/config.toml"; // stack builds it as `.cargo` then `config.toml` (one separator per system)
+/// The comment that declares warnings let through on purpose: `warnings = "warn" # warnings-allowed: <reason>`.
+pub const WARNINGS_EXCEPTION: &str = "warnings-allowed:";
+
+/// How the project's builds treat a warning (operator 2026-12-20: « local judges as the CI does »).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Warnings {
+    Denied,
+    /// Let through on purpose, with its reason.
+    Declared(String),
+    /// No `build.warnings = "deny"`, or another value without its reason.
+    Missing,
+}
+
+/// Reads `WARNINGS_CONFIG` (`None` = no file): the `warnings` key of its `[build]` table.
+pub fn warnings(config: Option<&str>) -> Warnings {
+    let mut inside = false;
+    for raw in config.unwrap_or("").lines() {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            inside = line.split('#').next().unwrap_or("").trim() == "[build]";
+            continue;
+        }
+        let (body, comment) = match line.split_once('#') {
+            Some((b, c)) => (b.trim(), c.trim()),
+            None => (line, ""),
+        };
+        let Some((k, v)) = body.split_once('=') else { continue };
+        let k = k.trim();
+        if !(inside && k == "warnings" || !inside && k == "build.warnings") {
+            continue;
+        }
+        if v.trim().trim_matches('"') == "deny" {
+            return Warnings::Denied;
+        }
+        return match comment.strip_prefix(WARNINGS_EXCEPTION).map(str::trim) {
+            Some(r) if !r.is_empty() => Warnings::Declared(r.to_string()),
+            _ => Warnings::Missing,
+        };
+    }
+    Warnings::Missing
+}
+
+/// The config with `build.warnings = "deny"` added; `None` = nothing to add (denied, declared, or a `warnings`
+/// line `stack` will not overwrite: `stack check` names it).
+pub fn config_with_denied_warnings(config: Option<&str>) -> Option<String> {
+    let t = config.unwrap_or("");
+    if warnings(config) != Warnings::Missing || t.lines().any(|l| l.split('#').next().unwrap_or("").split('=').next().unwrap_or("").trim().ends_with("warnings")) {
+        return None;
+    }
+    let lines: Vec<&str> = t.lines().collect();
+    let mut out = String::new();
+    match lines.iter().position(|l| l.trim().split('#').next().unwrap_or("").trim() == "[build]") {
+        Some(h) => {
+            for (i, l) in lines.iter().enumerate() {
+                out.push_str(l);
+                out.push('\n');
+                if i == h {
+                    out.push_str("warnings = \"deny\"\n");
+                }
+            }
+        }
+        None => {
+            out.push_str(t);
+            if !t.is_empty() && !t.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("[build]\nwarnings = \"deny\"\n");
+        }
+    }
+    Some(out)
+}
+
 /// The manifest with its third-party libraries optimised in development; `None` = nothing to add (already
 /// optimised, declared, or an `opt-level` line `stack` will not overwrite: `stack check` names it).
 pub fn manifest_with_dev_libraries(manifest: &str) -> Option<String> {
@@ -646,6 +723,21 @@ mod tests {
     }
 
     /// Libraries optimised in development (2026-12-18): read, declared, refused, and added without losing a line.
+    #[test]
+    fn build_warnings_are_denied_or_declared() {
+        assert_eq!(warnings(None), Warnings::Missing, "no file");
+        assert_eq!(warnings(Some("[build]\nwarnings = \"deny\"\n")), Warnings::Denied);
+        assert_eq!(warnings(Some("build.warnings = \"deny\"\n")), Warnings::Denied, "dotted, outside every table");
+        assert_eq!(warnings(Some("[env]\nwarnings = \"deny\"\n")), Warnings::Missing, "another table");
+        assert_eq!(warnings(Some("[build]\nwarnings = \"warn\"\n")), Warnings::Missing, "warn without its reason");
+        assert_eq!(warnings(Some("[build]\nwarnings = \"warn\" # warnings-allowed: generated code\n")), Warnings::Declared("generated code".into()));
+        assert_eq!(config_with_denied_warnings(None).unwrap(), "[build]\nwarnings = \"deny\"\n");
+        assert_eq!(config_with_denied_warnings(Some("[build]\njobs = 4\n[env]\nX = \"1\"")).unwrap(), "[build]\nwarnings = \"deny\"\njobs = 4\n[env]\nX = \"1\"\n");
+        assert_eq!(config_with_denied_warnings(Some("[env]\nX = \"1\"")).unwrap(), "[env]\nX = \"1\"\n[build]\nwarnings = \"deny\"\n");
+        assert_eq!(config_with_denied_warnings(Some("[build]\nwarnings = \"warn\"\n")), None, "never overwrites: check names it");
+        assert_eq!(config_with_denied_warnings(Some("[build]\nwarnings = \"deny\"\n")), None);
+    }
+
     #[test]
     fn dev_libraries_are_optimised_or_declared() {
         let s = "[package]\nname = \"x\"\n";

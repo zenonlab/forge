@@ -425,6 +425,12 @@ pub fn measured_from(took_mb: u64, jobs: u32, process_peak_mb: Option<u64>, whol
 /// What a build first writes to a RAM-disk target, before any measure (a first cargo build of a mid project).
 pub const UNMEASURED_DISK_MB: u64 = 2048;
 
+/// What a build wrote to its target: its own tree after minus before (MB). A target that shrank (cargo removed
+/// stale files) wrote nothing more to keep.
+pub fn own_growth_mb(before_mb: u64, after_mb: u64) -> u64 {
+    after_mb.saturating_sub(before_mb)
+}
+
 /// The memory the door holds BESIDE a build's ceiling: what it may write to its RAM-disk target (that memory
 /// belongs to the disk's driver, never to the job). Twice the biggest growth measured, as for the ceiling.
 /// 0 when the target is not a RAM disk.
@@ -917,8 +923,29 @@ mod ceiling_tests {
     }
 }
 
+/// The line every build ends with: what it recompiled, per profile (`forge_os::rebuilt_units`). Only profiles with a
+/// rebuilt unit are named; none rebuilt says so, with the units it kept.
+pub fn rebuilt_line(units: &[(String, usize, usize)]) -> String {
+    let named: Vec<String> = units.iter().filter(|u| u.1 > 0).map(|(p, r, t)| format!("{p} {r} of {t}")).collect();
+    if named.is_empty() {
+        let kept: usize = units.iter().map(|u| u.2).sum();
+        return format!("rebuilt: nothing ({kept} units up to date)");
+    }
+    format!("rebuilt: {} units", named.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::rebuilt_line;
+
+    #[test]
+    fn the_rebuilt_line_names_only_profiles_that_rebuilt() {
+        let u = |p: &str, r, t| (p.to_string(), r, t);
+        assert_eq!(rebuilt_line(&[u("debug", 3, 120), u("release", 0, 80)]), "rebuilt: debug 3 of 120 units");
+        assert_eq!(rebuilt_line(&[u("debug", 0, 120), u("release", 0, 80)]), "rebuilt: nothing (200 units up to date)");
+        assert_eq!(rebuilt_line(&[]), "rebuilt: nothing (0 units up to date)");
+    }
+
     /// forge's temp reaches cargo's COMMAND LINE, forced, for every owned variable, after a `+toolchain` and before
     /// the subcommand: a user config `[env]` can no longer override it (17/12/2026: LNK1104 on a removed folder).
     #[test]

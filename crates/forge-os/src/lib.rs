@@ -162,16 +162,33 @@ pub fn need_file(project: &str) -> PathBuf {
 }
 
 /// The biggest growth of a project's RAM-disk target measured by a successful build (MB), kept beside its need.
+/// 🛑 File `<project>.growth`: the growth of the target's OWN tree (`tree_mb`). The older `<project>.disk` held the
+/// drive's free-space drop, which counted every other build writing to the same disk (2 332 MB kept for a 283 MB
+/// target, 20/12/2026): never read again, removed at the first new measure.
 pub fn read_disk_need(project: &str) -> Option<u64> {
-    let f = need_file(&format!("{project}.disk"));
+    let f = need_file(&format!("{project}.growth"));
     std::fs::read_to_string(f).ok()?.trim().parse().ok()
 }
 
+/// Records what a successful build wrote to ITS target: the target's tree now minus `before_mb` (`tree_mb` read
+/// before the build). 🛑 THE ONLY way a growth is written: it takes the target, never a number, so no shared
+/// reading (drive free space, machine memory) can ever become one project's need again (class closed 20/12/2026).
+pub fn record_own_growth(project: &str, target: &Path, before_mb: u64) {
+    store_growth(project, forge_decide::own_growth_mb(before_mb, tree_mb(target)));
+}
+
 /// Writes it, never lower than what is known (a small build writes little; the next full one would not fit).
-pub fn write_disk_need(project: &str, grown_mb: u64) {
+fn store_growth(project: &str, grown_mb: u64) {
     // ⚠️ 0 IS a measure (a runner writing elsewhere, e.g. the coquille in WSL): never left « unmeasured ».
     let keep = read_disk_need(project).unwrap_or(0).max(grown_mb);
-    write_shared(&need_file(&format!("{project}.disk")), &format!("{keep}\n"));
+    write_shared(&need_file(&format!("{project}.growth")), &format!("{keep}\n"));
+    let _ = std::fs::remove_file(need_file(&format!("{project}.disk")));
+}
+
+/// What a build target holds, in MB: the files of ITS tree only, never the drive's free space (shared with every
+/// other build writing to the same disk).
+pub fn tree_mb(target: &Path) -> u64 {
+    tree_bytes(target, &|_| false) / (1024 * 1024)
 }
 
 /// The room a project's in-ceiling RAM disk had left after its last successful build (runner's
@@ -676,6 +693,46 @@ const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 #[cfg(test)]
+mod rebuilt_tests {
+    use super::*;
+
+    /// A unit counts as rebuilt by the date of a FILE in its folder, in a profile or a triple's profile.
+    #[test]
+    fn a_build_counts_the_units_it_rebuilt_per_profile() {
+        let t = std::env::temp_dir().join(format!("forge-rebuilt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for (unit, new) in [("debug/.fingerprint/a-1", true), ("debug/.fingerprint/b-2", false), ("debug/.fingerprint/c-3", false), ("x86/release/.fingerprint/d-4", true)] {
+            let d = t.join(unit);
+            std::fs::create_dir_all(&d).unwrap();
+            let f = std::fs::File::create(d.join("lib-x")).unwrap();
+            if !new {
+                f.set_modified(old).unwrap();
+            }
+        }
+        std::fs::create_dir_all(t.join("debug/deps")).unwrap();
+        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        assert_eq!(rebuilt_units(&t, since), [("debug".to_string(), 1, 3), ("x86/release".to_string(), 1, 1)]);
+        assert!(rebuilt_units(&t.join("none"), since).is_empty());
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// A target's size is the files of ITS tree only: a neighbour on the same drive never counts.
+    #[test]
+    fn a_targets_size_counts_its_own_tree_only() {
+        let t = std::env::temp_dir().join(format!("forge-tree-mb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("own/debug")).unwrap();
+        std::fs::create_dir_all(t.join("neighbour")).unwrap();
+        std::fs::write(t.join("own/debug/a"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+        std::fs::write(t.join("neighbour/b"), vec![0u8; 3 * 1024 * 1024]).unwrap();
+        assert_eq!(tree_mb(&t.join("own")), 2);
+        assert_eq!(tree_mb(&t.join("none")), 0);
+        let _ = std::fs::remove_dir_all(&t);
+    }
+}
+
+#[cfg(test)]
 mod outliving_tests {
     use super::*;
 
@@ -763,6 +820,38 @@ pub fn end_process(pid: u32) {
     let _ = Command::new("kill").arg("-KILL").arg(pid.to_string()).stdin(Stdio::null()).stderr(Stdio::null()).status();
     #[cfg(windows)]
     let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// What a build recompiled, read from cargo's own record: one folder per unit (crate, build script) in each
+/// `.fingerprint` of the target (`<profile>/.fingerprint`, `<triple>/<profile>/.fingerprint`); a unit was rebuilt when a
+/// file of its folder was written at or after `since`. Returns `(profile folder, rebuilt, units)`, profiles with no
+/// unit left out. WARNING: never the folder's own date: Windows does not move it when a file inside is rewritten.
+/// The proof of « compile only what is needed » (operator 2026-12-20): every build says it, nobody has to ask.
+pub fn rebuilt_units(target: &Path, since: std::time::SystemTime) -> Vec<(String, usize, usize)> {
+    // An unreadable unit folder yields no file, so it is never counted as rebuilt.
+    let fresh = |unit: &Path| {
+        std::fs::read_dir(unit).into_iter().flatten().flatten().any(|f| f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t >= since))
+    };
+    let mut out = Vec::new();
+    let mut look = |profile: &Path, name: String| {
+        let Ok(rd) = std::fs::read_dir(profile.join(".fingerprint")) else { return };
+        let units: Vec<PathBuf> = rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect();
+        if !units.is_empty() {
+            out.push((name, units.iter().filter(|u| fresh(u)).count(), units.len()));
+        }
+    };
+    let Ok(rd) = std::fs::read_dir(target) else { return out };
+    for e in rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+        let n = e.file_name().to_string_lossy().into_owned();
+        look(&e.path(), n.clone());
+        if let Ok(inner) = std::fs::read_dir(e.path()) {
+            for i in inner.flatten().filter(|i| i.file_type().is_ok_and(|t| t.is_dir())) {
+                look(&i.path(), format!("{n}/{}", i.file_name().to_string_lossy()));
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 /// Bytes under `p` (symbolic links not followed), skipping relative paths `skip` refuses.

@@ -646,16 +646,31 @@ fn print_env_runner() -> &'static str {
     if cfg!(windows) { "runner cmd /c set" } else { "runner printenv" }
 }
 
-/// The RAM-disk growth of a project: 0 is a measure (a runner writing elsewhere), and it never goes down.
+/// The RAM-disk growth of a project is what ITS target grew by: 0 is a measure (a runner writing elsewhere), a
+/// neighbour writing to the same disk never counts (20/12/2026: the drive's free space kept 2 332 MB for a 283 MB
+/// target, `forge test` of built binaries asked 5 125 MB), and it never goes down.
 #[test]
-fn a_ram_disk_growth_is_measured_from_zero_and_never_lowered() {
+fn a_ram_disk_growth_is_this_targets_own_never_a_neighbours_and_never_lowered() {
     let p = format!("door-disk-{}", std::process::id());
-    forge_os::write_disk_need(&p, 0);
+    let root = std::env::temp_dir().join(&p);
+    let (target, neighbour) = (root.join("target"), root.join("neighbour"));
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::create_dir_all(&neighbour).unwrap();
+    let mb = |d: &std::path::Path, name: &str, n: usize| std::fs::write(d.join(name), vec![1u8; n * 1024 * 1024]).unwrap();
+    let before = forge_os::tree_mb(&target);
+    forge_os::record_own_growth(&p, &target, before);
     assert_eq!(forge_os::read_disk_need(&p), Some(0), "a zero growth left unmeasured");
-    forge_os::write_disk_need(&p, 50);
-    forge_os::write_disk_need(&p, 10);
-    assert_eq!(forge_os::read_disk_need(&p), Some(50), "a small build lowered the growth");
-    let _ = std::fs::remove_file(forge_os::need_file(&format!("{p}.disk")));
+    let before = forge_os::tree_mb(&target);
+    mb(&neighbour, "other.rlib", 6);
+    mb(&target, "own.rlib", 3);
+    forge_os::record_own_growth(&p, &target, before);
+    assert_eq!(forge_os::read_disk_need(&p), Some(3), "a neighbour's writes counted as this build's growth");
+    let before = forge_os::tree_mb(&target);
+    mb(&target, "small.rlib", 1);
+    forge_os::record_own_growth(&p, &target, before);
+    assert_eq!(forge_os::read_disk_need(&p), Some(3), "a small build lowered the growth");
+    let _ = std::fs::remove_file(forge_os::need_file(&format!("{p}.growth")));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A measured need survives a reboot (Arch's /tmp is a tmpfs: every need was lost when the bench VM restarted).

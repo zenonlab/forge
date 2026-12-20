@@ -143,6 +143,10 @@ fn install(args: &[String]) -> Result<i32, String> {
         if let Some(t) = std::fs::read_to_string(&m).ok().and_then(|t| stack_plan::manifest_with_dev_libraries(&t)) {
             write_new(&m, &t, &mut done)?;
         }
+        let c = m.with_file_name(".cargo").join("config.toml");
+        if let Some(t) = stack_plan::config_with_denied_warnings(std::fs::read_to_string(&c).ok().as_deref()) {
+            write_new(&c, &t, &mut done)?;
+        }
     }
     if done.is_empty() {
         say("nothing to install: everything was already there");
@@ -238,6 +242,18 @@ fn missing_at(root: &Path) -> (Vec<String>, Vec<String>) {
                 stack_plan::DEV_LIBRARIES_EXCEPTION
             )),
         },
+    }
+    if let Some(m) = root_manifest(&root) {
+        let c = m.with_file_name(".cargo").join("config.toml");
+        match stack_plan::warnings(std::fs::read_to_string(&c).ok().as_deref()) {
+            stack_plan::Warnings::Denied => {}
+            stack_plan::Warnings::Declared(r) => notes.push(format!("build warnings let through (declared): {r}")),
+            stack_plan::Warnings::Missing => missing.push(format!(
+                "{} does not deny build warnings as the CI does: `[build]` with `warnings = \"deny\"` (stack install adds it), or `warnings = \"warn\" # {} <reason>`",
+                c.display(),
+                stack_plan::WARNINGS_EXCEPTION
+            )),
+        }
     }
     (missing, notes)
 }

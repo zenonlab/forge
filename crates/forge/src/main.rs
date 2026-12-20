@@ -630,6 +630,7 @@ fn status(conf: &Path, s: &Settings) -> i32 {
 }
 
 fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
+    let build_began = std::time::SystemTime::now();
     let base = conf.parent().unwrap_or(Path::new("."));
     let work = base.join(&s.workdir);
     let target = PathBuf::from(&s.target);
@@ -781,9 +782,10 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // A runner that reported its own RAM disk builds THERE: no phantom floor beside it (forge_decide::beside_mb).
         let in_ceiling_disk = forge_os::read_need(&s.name).is_some_and(|n| n.inside_mb > 0) || forge_os::read_disk_free(&s.name).is_some();
         // What the target already holds is already taken from the machine: reserved once, never twice.
-        let already_mb = if s.ram_target && !in_ceiling_disk { forge_os::tree_bytes(&target, &|_| false) / (1024 * 1024) } else { 0 };
+        // 🛑 ONE reading of what this target holds, read again after the build: its growth is THIS build's (see below).
+        let own_before_mb = if s.ram_target { forge_os::tree_mb(&target) } else { 0 };
+        let already_mb = if in_ceiling_disk { 0 } else { own_before_mb };
         let beside = forge_decide::beside_mb(s.ram_target, forge_os::read_disk_need(&s.name), in_ceiling_disk, already_mb);
-        let disk_before = forge_os::reading(&target).disk_mb;
         let job = format!("{}{}", forge_os::BUILD_JOB, s.name);
         // The door jobs this build needs (forge.conf `needs`): never asked to stop for it, even while it waits.
         let needs: Vec<&str> = s.needs.iter().map(String::as_str).collect();
@@ -1018,12 +1020,12 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 // A crowded build counts the others' memory as its own: kept only when nothing is known, PROVISIONAL (next_need).
                 // ⚠️ Only a build that SUCCEEDED measures: a refused or failed one ran a fraction of the work
                 // (measured 06/12/2026: a runner refused at once wrote "4 MB", every core would then be given).
-                // The RAM-disk growth, measured by the free space it took (never lowered: write_disk_need).
-                if code == 0
-                    && s.ram_target
-                    && let (Some(b), Some(a)) = (disk_before, forge_os::reading(&target).disk_mb)
-                {
-                    forge_os::write_disk_need(&s.name, b.saturating_sub(a));
+                // The RAM-disk growth = what THIS target grew by (never lowered: forge_os::record_own_growth, its only door).
+                // ⚠️ NEVER the drive's free space again: it counted every other build writing to the same RAM disk
+                // at the same time, kept as a maximum forever. Paid on 2026-12-20: forge's need read 2 332 MB for a
+                // 283 MB target, `forge test` of binaries already built asked 5 125 MB and waited 600 s, given up.
+                if code == 0 && s.ram_target {
+                    forge_os::record_own_growth(&s.name, &target, own_before_mb);
                 }
                 // The room its RAM disk has left: the bound of the next build's disk (always the latest, never a maximum).
                 if code == 0
@@ -1040,6 +1042,8 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                     }
                     forge_os::set_need_provisional(&s.name, provisional);
                 }
+                let units = forge_os::rebuilt_units(&target, build_began);
+                say(&forge_decide::rebuilt_line(&units));
                 break code;
             }
             Err(jobs) => {
