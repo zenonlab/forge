@@ -790,9 +790,102 @@ pub fn copy_tree(from: &Path, to: &Path, skip: &dyn Fn(&str) -> bool) -> Result<
     Ok(n)
 }
 
+/// Every file under `root` that `skip` keeps, as `forge_decide::sync_plan` compares them (relative path with
+/// `/`, size, modification time in ns). An unreadable entry is left out (it is then copied again, never lost).
+pub fn list_tree(root: &Path, skip: &dyn Fn(&str) -> bool) -> Vec<forge_decide::Listed> {
+    fn walk(root: &Path, d: &Path, skip: &dyn Fn(&str) -> bool, out: &mut Vec<forge_decide::Listed>) {
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        for e in rd.flatten() {
+            let path = e.path();
+            let rel = path.strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+            if skip(&rel) {
+                continue;
+            }
+            match e.file_type() {
+                Ok(t) if t.is_dir() => walk(root, &path, skip, out),
+                Ok(t) if t.is_file() => {
+                    if let Ok(m) = e.metadata() {
+                        let ns = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+                        out.push((rel, m.len(), ns));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, skip, &mut out);
+    out
+}
+
+/// What one `sync_tree` did: files and bytes written, files deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Synced {
+    pub files: u64,
+    pub bytes: u64,
+    pub deleted: u64,
+    /// Bytes the parked tree holds once in step (what the park keeps for this project).
+    pub kept: u64,
+}
+
+/// Makes `to` the copy of `from` (what `skip` keeps), writing ONLY what `forge_decide::sync_plan` says is
+/// absent or changed, times kept (cargo judges freshness by them). A file is written beside and renamed in, so
+/// a copy cut halfway never leaves a truncated artifact that looks fresh. Same code on every system (std only).
+pub fn sync_tree(from: &Path, to: &Path, skip: &dyn Fn(&str) -> bool) -> Result<Synced, String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("{} ({e})", to.display()))?;
+    let source = list_tree(from, skip);
+    let (copy, delete) = forge_decide::sync_plan(&source, &list_tree(to, skip));
+    let mut done = Synced { files: 0, bytes: 0, deleted: 0, kept: source.iter().map(|(_, s, _)| s).sum() };
+    for rel in &copy {
+        let (src, dst) = (from.join(rel), to.join(rel));
+        if let Some(dir) = dst.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{} ({e})", dir.display()))?;
+            for up in std::path::Path::new(rel).ancestors().skip(1) {
+                same_owner(&from.join(up), &to.join(up));
+            }
+        }
+        let part = dst.with_file_name(format!("{}.forge-part", dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        done.bytes += std::fs::copy(&src, &part).map_err(|e| format!("{} ({e})", src.display()))?;
+        if let Ok(m) = std::fs::metadata(&src).and_then(|m| m.modified()) {
+            File::options().write(true).open(&part).and_then(|f| f.set_modified(m)).map_err(|e| format!("{} ({e})", part.display()))?;
+        }
+        same_owner(&src, &part);
+        std::fs::rename(&part, &dst).map_err(|e| format!("{} ({e})", dst.display()))?;
+        done.files += 1;
+    }
+    for rel in &delete {
+        if std::fs::remove_file(to.join(rel)).is_ok() {
+            done.deleted += 1;
+        }
+    }
+    Ok(done)
+}
+
+/// Unix: what the park holds belongs to the owner of what it copies. The Linux evictor runs as root (systemd
+/// timer) while builds run as their user: a root-owned park could never be rewritten, trimmed or restored by the
+/// user's own build. ⚠️ Best effort ON PURPOSE: a non-root caller cannot give a file away, and then the file is
+/// its own, which is right; a park is never refused for an owner. Windows: files carry no such owner here.
+pub fn same_owner(source: &Path, copy: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(m) = std::fs::metadata(source) {
+            let _ = std::os::unix::fs::chown(copy, Some(m.uid()), Some(m.gid()));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (source, copy);
+}
+
 /// Evicts a build directory; returns the bytes it held (counted before, never re-read from the disk), or
 /// `Ok(None)` when a build holds its marker (`hold_building`): then NOTHING is deleted.
 pub fn remove_tree(p: &Path) -> Result<Option<u64>, String> {
+    remove_tree_with(p, &mut |_| {})
+}
+
+/// `remove_tree`, running `before` on the directory once its marker is LOCKED and before anything is deleted:
+/// the one place a build directory is parked (`sync_tree`), so a build can never start in it mid-copy.
+pub fn remove_tree_with(p: &Path, before: &mut dyn FnMut(&Path)) -> Result<Option<u64>, String> {
     let marker = p.join(forge_decide::BUILDING);
     let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&marker).map_err(|e| format!("{} ({e})", marker.display()))?;
     match held.try_lock() {
@@ -800,6 +893,7 @@ pub fn remove_tree(p: &Path) -> Result<Option<u64>, String> {
         Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
         Err(std::fs::TryLockError::Error(e)) => return Err(format!("{} ({e})", marker.display())),
     }
+    before(p);
     let n = tree_bytes(p, &|_| false);
     let rd = std::fs::read_dir(p).map_err(|e| format!("{} ({e})", p.display()))?;
     for e in rd.flatten() {
@@ -1223,6 +1317,51 @@ mod win {
 
 #[cfg(test)]
 mod eviction {
+    /// A park writes a tree once, then only what changed; times are kept (cargo trusts them); what the source
+    /// lost is deleted. Real files, std only: the same on every system the CI runs.
+    #[test]
+    fn a_park_writes_only_what_changed_and_keeps_times() {
+        let d = std::env::temp_dir().join(format!("forge-park-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (from, to) = (d.join("from"), d.join("to"));
+        std::fs::create_dir_all(from.join("debug/deps")).unwrap();
+        std::fs::create_dir_all(from.join("debug/incremental")).unwrap();
+        std::fs::write(from.join("debug/deps/a.rlib"), [1u8; 100]).unwrap();
+        std::fs::write(from.join("debug/deps/b.rlib"), [2u8; 50]).unwrap();
+        std::fs::write(from.join("debug/incremental/x"), [3u8; 70]).unwrap();
+        let skip = |r: &str| forge_decide::park_leaves_out(r);
+        let first = super::sync_tree(&from, &to, &skip).unwrap();
+        assert_eq!((first.files, first.bytes), (2, 150), "the first park missed a file or kept incremental");
+        let t = |p: &std::path::Path| std::fs::metadata(p).unwrap().modified().unwrap();
+        assert_eq!(t(&from.join("debug/deps/a.rlib")), t(&to.join("debug/deps/a.rlib")), "a parked file lost its time");
+        assert_eq!(super::sync_tree(&from, &to, &skip).unwrap(), super::Synced { files: 0, bytes: 0, deleted: 0, kept: 150 }, "an unchanged tree was written again");
+        std::fs::write(from.join("debug/deps/b.rlib"), [9u8; 60]).unwrap();
+        std::fs::remove_file(from.join("debug/deps/a.rlib")).unwrap();
+        assert_eq!(super::sync_tree(&from, &to, &skip).unwrap(), super::Synced { files: 1, bytes: 60, deleted: 1, kept: 60 });
+        assert!(!to.join("debug/deps/a.rlib").exists() && !to.join("debug/incremental").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Unix: a parked file and its folders keep the owner (user AND group) of what they copy, so the root evictor
+    /// never leaves the user's build a park it cannot rewrite. A non-root run proves the path and the group; the
+    /// cross-user case needs root (the Linux evictor), proven on the machine.
+    #[cfg(unix)]
+    #[test]
+    fn a_parked_file_keeps_the_owner_of_its_source() {
+        use std::os::unix::fs::MetadataExt;
+        let d = std::env::temp_dir().join(format!("forge-park-owner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (from, to) = (d.join("from"), d.join("to"));
+        std::fs::create_dir_all(from.join("debug/deps")).unwrap();
+        std::fs::write(from.join("debug/deps/a.rlib"), [1u8; 10]).unwrap();
+        super::sync_tree(&from, &to, &|r| forge_decide::park_leaves_out(r)).unwrap();
+        let who = |p: &std::path::Path| std::fs::metadata(p).map(|m| (m.uid(), m.gid())).unwrap();
+        for rel in ["debug/deps/a.rlib", "debug/deps", "debug", ""] {
+            assert_eq!(who(&from.join(rel)), who(&to.join(rel)), "{rel:?} changed owner in the park");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// A build directory whose marker a build holds is NEVER touched by an eviction; once released it goes whole.
     /// Red on a sabotage: the lock not tried (a build's files deleted under it) or the marker kept behind.
     #[test]

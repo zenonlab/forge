@@ -318,6 +318,57 @@ fn idle(root: &Path) -> Vec<Idle> {
         .collect()
 }
 
+/// 🛑 THE ONE WAY a build directory leaves the build drive (both evictions call it, nothing else deletes one):
+/// under its marker's lock, it is first PARKED when the machine has a park (operator, 2026-12-20: « every time
+/// it empties, it lands on the SSD, and it never rewrites what is already there »), then removed. A park that
+/// fails never blocks the eviction (memory comes first): it is said, and the project rebuilds.
+fn evict_one(s: &Settings, root: &Path, name: &str) -> (Result<Option<u64>, String>, Option<String>) {
+    let mut said = None;
+    let r = forge_os::remove_tree_with(&root.join(name), &mut |dir| {
+        said = s.park.as_deref().map(|park| park_one(Path::new(park), dir, name, s.park_max_mb));
+    });
+    (r, said)
+}
+
+/// Parks `dir` as `<park>/<name>` (only what changed written), marks when and how big, then keeps the whole
+/// park under `park-max-mb` (oldest parked leave first, never this one).
+fn park_one(park: &Path, dir: &Path, name: &str, max_mb: u64) -> String {
+    let t0 = Instant::now();
+    let to = park.join(name);
+    let d = match forge_os::sync_tree(dir, &to, &|r| forge_decide::park_leaves_out(r)) {
+        Ok(d) => d,
+        Err(e) => return format!("could not park {name} (evicted anyway, it rebuilds): {e}"),
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    // ⚠️ Without its mark a park is never restored nor counted under the ceiling: a mark that fails is SAID.
+    let mark = to.join(forge_decide::PARK_MARK);
+    if let Err(e) = std::fs::write(&mark, format!("{now} {}\n", d.kept)) {
+        return format!("could not mark the park of {name} (evicted anyway, it rebuilds): {} ({e})", mark.display());
+    }
+    forge_os::same_owner(dir, &mark);
+    let parked: Vec<forge_decide::Parked> = std::fs::read_dir(park)
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let mark = std::fs::read_to_string(e.path().join(forge_decide::PARK_MARK)).ok()?;
+                    let (at, bytes) = forge_decide::park_mark(&mark)?;
+                    Some(forge_decide::Parked { name: e.file_name().to_string_lossy().into_owned(), bytes, parked_at: at })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let gone: Vec<String> = forge_decide::park_trim(parked, max_mb, name).into_iter().filter(|n| std::fs::remove_dir_all(park.join(n)).is_ok()).collect();
+    format!(
+        "parked {name}: {} files ({} MB) written, {} deleted, {} MB kept, {} ms{}",
+        d.files,
+        d.bytes / (1024 * 1024),
+        d.deleted,
+        d.kept / (1024 * 1024),
+        t0.elapsed().as_millis(),
+        if gone.is_empty() { String::new() } else { format!("; park over {max_mb} MB: removed {}", gone.join(", ")) }
+    )
+}
+
 /// Evicts idle projects, oldest first, until no floor is crossed. Returns what it did (journal, message).
 fn evict_until_clear(s: &Settings, target: &Path) -> Vec<String> {
     let Some(root) = s.evict_root.as_deref().map(PathBuf::from) else { return Vec::new() };
@@ -327,7 +378,9 @@ fn evict_until_clear(s: &Settings, target: &Path) -> Vec<String> {
         if forge_decide::crossed(forge_os::reading(target), floors(s)).is_none() {
             break;
         }
-        match forge_os::remove_tree(&root.join(&name)) {
+        let (r, parked) = evict_one(s, &root, &name);
+        done.extend(parked);
+        match r {
             Ok(Some(b)) => done.push(format!("evicted idle {name} ({} MB)", b / (1024 * 1024))),
             Ok(None) => done.push(format!("kept {name}: a build holds it")),
             Err(e) => done.push(format!("could not evict {name}: {e}")),
@@ -365,7 +418,11 @@ fn evict_idle(all: bool) -> i32 {
     // goes, floors or not; a directory a build holds never.
     if all {
         for name in forge_decide::eviction_order(idle(&root), "", NEVER_EVICTED) {
-            match forge_os::remove_tree(&root.join(&name)) {
+            let (r, parked) = evict_one(&s, &root, &name);
+            if let Some(p) = parked {
+                say(&p);
+            }
+            match r {
                 Ok(Some(b)) => say(&format!("released idle {name} ({} MB) to the memory door", b / (1024 * 1024))),
                 Ok(None) => say(&format!("kept {name}: a build holds it")),
                 Err(e) => {
@@ -601,12 +658,23 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             return REFUSED;
         }
     }
+    // ⚠️ « Empty » = no artifact: this build's own temp folder and lock marker are already in it (created just
+    // above), so a plain « no entry » test was never true and nothing was ever restored (found 2026-12-20).
+    let empty = forge_os::list_tree(&target, &|r| forge_decide::park_leaves_out(r)).is_empty();
+    // PARK first: the whole build directory as it was evicted (only what changed was written there).
+    let parked = s.park.as_deref().map(|p| Path::new(p).join(&s.name)).filter(|p| empty && p.join(forge_decide::PARK_MARK).is_file());
+    if let Some(from) = &parked {
+        let t0 = Instant::now();
+        match forge_os::copy_tree(from, &target, &|r| forge_decide::park_leaves_out(r)) {
+            Ok(b) => say(&format!("parked build directory restored ({} MB, {} ms)", b / (1024 * 1024), t0.elapsed().as_millis())),
+            Err(e) => say(&format!("parked build directory not restored (cargo rebuilds): {e}")),
+        }
+    }
     // Library cache: restored ONLY into an empty build directory.
     let fp = s.cache.as_ref().map(|_| cache_fingerprint(&work));
     if let (Some(cache), Some(fp)) = (s.cache.as_deref(), fp.as_deref()) {
         let cache = Path::new(cache);
-        let empty = std::fs::read_dir(&target).map(|mut d| d.next().is_none()).unwrap_or(true);
-        if empty && cache.join(CACHE_MARK).is_file() {
+        if empty && parked.is_none() && cache.join(CACHE_MARK).is_file() {
             let t0 = Instant::now();
             match forge_os::copy_tree(cache, &target, &|r| forge_decide::cache_leaves_out(r)) {
                 Ok(b) => say(&format!("library cache restored ({} MB, {} ms){}", b / (1024 * 1024), t0.elapsed().as_millis(), if std::fs::read_to_string(cache.join(CACHE_MARK)).unwrap_or_default().trim() == fp { "" } else { ", made under other dependencies: cargo rebuilds what changed" })),

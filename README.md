@@ -50,6 +50,8 @@ scripts forge replaced: their callers kept working unchanged.
 | `ram-target` | `yes` when the build directory is on a RAM disk (Windows R:): what the build writes there is the disk driver's memory, out of the job's ceiling, so the door holds it BESIDE the ceiling (twice the biggest growth measured, 2048 MB before any measure); `no` for a real disk or a tmpfs (Linux charges tmpfs writes to the job). A machine key |
 | `priority` | The build's rank at the memory door (admit): 0 background, 1 builds, 2 what the human waits for. A waiting job of higher priority asks the build to give way: it stops ("GAVE WAY") and starts again by itself once that job is done. A machine key, a project may override it |
 | `needs` | the door jobs this build needs, by their ledger name, `;` between two (`coquille build zone`), or `none`: the door never asks them to stop for this build, even while it waits (admit `Request::needs`). A project key; every machine file writes `none` |
+| `park` | folder on a disk that survives the build drive (an SSD) where every evicted build directory is parked as `<park>/<name>` and restored from when it is empty again, or `none` (evicted = rebuilt) |
+| `park-max-mb` | ceiling of the whole park in MB: the projects parked longest ago leave first; above 0 when `park` is set, `0` with `park none` |
 | `linux` | how this machine runs a Linux command: `none` (directly) or a prefix (`wsl -d archlinux -u root --`); `{linux}` in any value is replaced by it |
 
 `runner` is for a build that runs elsewhere (a WSL distribution, a container) while the floors that
@@ -109,6 +111,11 @@ the machine (held while cargo runs, freed on kill, shared between users); the CI
 - The library cache is restored only into an empty build directory and rewritten only when its
   fingerprint (Cargo.lock, every manifest, `.cargo/config.toml`, `rustc -vV`, RUSTFLAGS) changes, without
   `incremental`: the SSD receives a write only when dependencies change.
+- The park (`park`) keeps every build directory an eviction removes, under its lock, before deleting it:
+  only files absent from the park or different in size or time are written (a file already there is never
+  written again), `incremental`, `tmp` and forge's marks never; a build that finds its directory empty
+  starts from its parked copy (times kept, so cargo rebuilds only what changed since). A park that fails never
+  blocks an eviction: it is said, and the project rebuilds.
 
 ## Layout
 - `crates/forge-config`: the two-layer settings (pure).

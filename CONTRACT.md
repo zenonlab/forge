@@ -60,6 +60,13 @@ changing its clause in the same commit.
   before a new one starts. A waiting request makes it run `forge --evict-idle all`: every idle directory goes, a held
   one never. The keeper outlives the watcher (Windows detached and out of its job when allowed, Linux its own
   transient unit). Test: `forge-decide::idle_build_dirs_are_a_door_lease_declared_again_only_when_they_moved`.
+- F6e. PARK: with `park <folder>` (and `park-max-mb` above 0), every eviction (F6c, F6d, a build making room)
+  first syncs the directory, under its lock (F6b), to `<park>/<name>`: a file is written only when absent or
+  different in size or time, deleted when gone, `incremental`/`tmp`/marks never; then the whole park is kept
+  under `park-max-mb`, oldest parked first, never the one just parked. A build that finds its directory without
+  any artifact restores it from its park first. A failed park never blocks the eviction. Tests:
+  `forge-decide::parking_never_rewrites_what_the_park_already_holds`, `the_park_is_capped_oldest_first_never_the_one_just_parked`,
+  `forge-os::a_park_writes_only_what_changed_and_keeps_times`, `door::an_evicted_build_directory_is_parked_and_comes_back_at_the_next_build`.
 - F7. A floor this OS cannot read is said once at start, never guessed. Test:
   `forge-decide::a_floor_is_crossed_only_when_watched_and_known`.
 - F8. A successful build over `ceiling-mb` (without `incremental`) = 5, the ceiling never raised by forge.

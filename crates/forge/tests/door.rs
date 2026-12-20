@@ -20,7 +20,7 @@ fn scratch(tag: &str) -> PathBuf {
 
 fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
     let text = format!(
-        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\n",
+        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\npark none\npark-max-mb 0\n",
         project(lock),
         target.display(),
         dir.join("tmp").display()
@@ -230,7 +230,7 @@ fn evict_idle_gives_room_back_with_no_build_and_never_touches_a_held_directory()
     }
     let machine = |floor: &str| {
         let text = format!(
-            "target {}/{{name}}\ntemp {}\nlock {}\nbudget-s 40\nfloor-disk-mb {floor}\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root {}\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\n",
+            "target {}/{{name}}\ntemp {}\nlock {}\nbudget-s 40\nfloor-disk-mb {floor}\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root {}\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\npark none\npark-max-mb 0\n",
             root.display(), d.join("tmp").display(), lock_name("evict-idle"), root.display()
         );
         std::fs::write(d.join("machine.conf"), text).unwrap();
@@ -252,6 +252,39 @@ fn evict_idle_gives_room_back_with_no_build_and_never_touches_a_held_directory()
     assert!(!root.join("old").exists(), "the idle directory goes whole");
     assert!(root.join("held").join("blob").is_file() && root.join("tmp").join("blob").is_file(), "held and tmp untouched");
     drop(building);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// PARK (operator, 2026-12-20): an evicted build directory is kept on the park disk first (never its
+/// `incremental`), and the next build of that project starts from it instead of rebuilding everything.
+#[test]
+fn an_evicted_build_directory_is_parked_and_comes_back_at_the_next_build() {
+    let d = scratch("park");
+    let (root, park) = (d.join("builds"), d.join("park"));
+    let lock = lock_name("park");
+    let name = project(&lock);
+    let dir = root.join(&name);
+    std::fs::create_dir_all(dir.join("debug/deps")).unwrap();
+    std::fs::create_dir_all(dir.join("debug/incremental")).unwrap();
+    std::fs::write(dir.join("debug/deps/a.rlib"), vec![1u8; 1 << 20]).unwrap();
+    std::fs::write(dir.join("debug/incremental/x"), [2u8; 10]).unwrap();
+    let text = format!(
+        "target {}/{{name}}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root {}\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\npark {}\npark-max-mb 100\n",
+        root.display(), d.join("tmp").display(), root.display(), park.display()
+    );
+    std::fs::write(d.join("machine.conf"), text).unwrap();
+    let o = bare(&d).args(["--evict-idle", "all"]).env("FORGE_MACHINE_CONF", d.join("machine.conf")).output().unwrap();
+    let s = said(&o);
+    assert_eq!(o.status.code(), Some(0), "{s}");
+    assert!(s.contains(&format!("parked {name}: 1 files (1 MB) written")) && s.contains(&format!("released idle {name}")), "{s}");
+    assert!(park.join(&name).join("debug/deps/a.rlib").is_file() && !park.join(&name).join("debug/incremental").exists(), "parked wrong: {s}");
+    assert!(!dir.exists(), "the build directory was not evicted after its park");
+    conf(&d, &dir, &lock, &format!("park {}\npark-max-mb 100", park.display()));
+    let o = forge(&d, &["--version"], &[]);
+    let s = said(&o);
+    assert_eq!(o.status.code(), Some(0), "{s}");
+    assert!(s.contains("parked build directory restored (1 MB"), "{s}");
+    assert!(dir.join("debug/deps/a.rlib").is_file(), "the parked artifact did not come back");
     let _ = std::fs::remove_dir_all(&d);
 }
 

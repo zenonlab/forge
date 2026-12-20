@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 /// Every key forge reads, in the order a project file is written.
-pub const KEYS: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "ceiling-mb", "cache", "evict-root", "runner", "make-room", "bring-drive", "linux", "ceiling-exit", "ram-target", "priority", "needs"];
+pub const KEYS: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "ceiling-mb", "cache", "evict-root", "runner", "make-room", "bring-drive", "linux", "ceiling-exit", "ram-target", "priority", "needs", "park", "park-max-mb"];
 
 /// A project's settings, read whole before anything runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +36,11 @@ pub struct Settings {
     pub ceiling_mb: Option<u64>,
     /// Library cache folder (on a disk that survives the RAM disk), `None` = no cache.
     pub cache: Option<String>,
+    /// PARK (2026-12-20): folder on a disk that survives the RAM disk where every evicted build directory is
+    /// kept (`<park>/<name>`, only what changed written) and restored from; `None` = evicted is lost.
+    pub park: Option<String>,
+    /// Ceiling of the whole park in MB: the projects parked longest ago leave first (`park_trim`).
+    pub park_max_mb: u64,
     /// Folder holding the build directories of every project: idle ones may be evicted. `None` = never.
     pub evict_root: Option<String>,
     /// The command forge starts INSTEAD of `cargo`, the cargo arguments appended (words split on spaces, no
@@ -148,6 +153,11 @@ pub fn parse(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<String>)
         None => None,
         Some(v) => Some(v.parse::<u64>().map_err(|_| "REFUSED: forge.conf: \"ceiling-mb\" must be a whole number or none".to_string())?),
     };
+    // ⚠️ A park without a ceiling grows without end (« space is declared »): refused by name, never a default.
+    let (park, park_max_mb) = (opt("park")?, num("park-max-mb")?);
+    if park.is_some() && park_max_mb == 0 {
+        return Err("REFUSED: forge.conf: \"park\" needs \"park-max-mb\" above 0 (a park without a ceiling fills its disk)".to_string());
+    }
     Ok(Settings {
         name: get("name")?,
         workdir: get("workdir")?,
@@ -160,6 +170,8 @@ pub fn parse(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<String>)
         floor_commit_mb: num("floor-commit-mb")?,
         ceiling_mb,
         cache: opt("cache")?,
+        park,
+        park_max_mb,
         evict_root: opt("evict-root")?,
         runner: opt("runner")?.map(|v| words("runner", &v)).transpose()?,
         make_room: match opt("make-room")? {
@@ -227,7 +239,7 @@ pub fn parse_named(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<St
 mod tests {
     use super::*;
 
-    const FULL: &str = "name p\nworkdir .\ntarget R:\\cargo-target\\p # build\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\n";
+    const FULL: &str = "name p\nworkdir .\ntarget R:\\cargo-target\\p # build\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\npark none\npark-max-mb 0\n";
 
     #[test]
     fn priority_is_a_rank_from_0_to_255() {
@@ -235,6 +247,16 @@ mod tests {
         assert_eq!(parse(&FULL.replace("priority 1", "priority 0"), "", &no_env).unwrap().priority, 0);
         assert!(parse(&FULL.replace("priority 1", "priority 256"), "", &no_env).unwrap_err().contains("0 to 255"));
         assert!(parse(&FULL.replace("priority 1\n", ""), "", &no_env).is_err());
+    }
+
+    /// The park is a folder with a ceiling, or `none`; a park without a ceiling, or no word at all, is refused.
+    #[test]
+    fn a_park_names_its_folder_and_its_ceiling() {
+        let s = parse(&FULL.replace("park none\npark-max-mb 0", "park D:\\forge-park\npark-max-mb 9000"), "", &no_env).unwrap();
+        assert_eq!((s.park.as_deref(), s.park_max_mb), (Some("D:\\forge-park"), 9000));
+        assert_eq!(parse(FULL, "", &no_env).unwrap().park, None);
+        assert!(parse(&FULL.replace("park none", "park D:\\p"), "", &no_env).unwrap_err().contains("park-max-mb"), "a park without a ceiling was accepted");
+        assert!(parse(&FULL.replace("park-max-mb 0\n", ""), "", &no_env).unwrap_err().contains("\"park-max-mb\" missing"));
     }
 
     #[test]
@@ -326,7 +348,7 @@ mod tests {
 
     #[test]
     fn the_machine_file_places_every_project_and_the_project_wins() {
-        let machine = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nbudget-s 40\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\n";
+        let machine = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nbudget-s 40\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\npark none\npark-max-mb 0\n";
         let s = parse("name abc\nworkdir rs\nbudget-s 90\n", machine, &no_env).unwrap();
         assert_eq!((s.target.as_str(), s.workdir.as_str(), s.budget_s), ("R:\\cargo-target\\abc", "rs", 90));
         assert!(parse("name a/b\nworkdir .\n", machine, &no_env).unwrap_err().contains("names a folder"));
