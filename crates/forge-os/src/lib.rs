@@ -687,6 +687,32 @@ mod outliving_tests {
     }
 }
 
+/// 🛑 OBLIGATOIRE before an OUTLIVING child on Windows: Rust creates every child with `bInheritHandles = TRUE`, so
+/// every INHERITABLE handle of forge goes with it, whatever its `Stdio`. A pipe forge RECEIVED as its own output (the
+/// disque-ram service reads forge's output to its end) is inheritable here: the lease keeper held it for its whole life
+/// and the reader never saw the end (2026-12-20: the service blocked from 04:09, its stop never came, R: lost with it).
+/// Forge's own standard handles are made NOT inheritable first; a child that must inherit them still gets them, since
+/// `Stdio::inherit` hands it an inheritable DUPLICATE. NE PAS retirer : test
+/// `an_outliving_child_never_keeps_the_output_pipe_of_forges_reader`.
+#[cfg(windows)]
+pub fn keep_own_std_handles_from_children() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> isize;
+        fn SetHandleInformation(handle: isize, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    for which in [-10i32, -11, -12] {
+        // SAFETY: plain Win32 calls on this process's own standard handles; an absent handle (0 or -1) is skipped.
+        unsafe {
+            let h = GetStdHandle(which as u32);
+            if h != 0 && h != -1 {
+                SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
 /// Starts `words` so that it OUTLIVES its caller (a lease keeper started by the one-minute watcher): Windows, detached,
 /// out of the caller's job when the job allows it (a service runs in none); Linux, its own transient systemd unit
 /// `unit` (a child of the watcher's oneshot unit dies with it); macOS, its own session. Its pid, or why not.
@@ -697,6 +723,7 @@ pub fn start_outliving(words: &[String], unit: &str) -> Result<u32, String> {
         use std::os::windows::process::CommandExt;
         let _ = unit; // a systemd unit name: Linux only, Windows has no such thing
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        keep_own_std_handles_from_children();
         let go = |flags: u32| Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
         let base = OUTLIVING_FLAGS_WINDOWS;
         // A job that refuses breakaway answers « access denied »: then the keeper stays in it (it lives as long as the job).
@@ -1406,6 +1433,49 @@ mod names {
         let rows = [("forge build dirs".to_string(), 7), ("coquille build zone".to_string(), 8), ("forge build dirs".to_string(), 9)];
         assert_eq!(super::pids_named(rows.clone(), "forge build dirs"), [7, 9]);
         assert!(super::pids_named(rows, "forge build").is_empty(), "a name is matched whole, never by its start");
+    }
+
+    /// The disque-ram service's case, 2026-12-20: forge's output is an INHERITABLE pipe its reader reads to the end;
+    /// an outliving child (the lease keeper) must not keep it open. Red with `keep_own_std_handles_from_children`
+    /// removed: the read ends only when the child does (4 s).
+    #[cfg(windows)]
+    #[test]
+    fn an_outliving_child_never_keeps_the_output_pipe_of_forges_reader() {
+        use std::io::Read;
+        use std::os::windows::io::FromRawHandle;
+        #[repr(C)]
+        struct Security { len: u32, descriptor: *mut u8, inherit: i32 }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreatePipe(read: *mut isize, write: *mut isize, attributes: *const Security, size: u32) -> i32;
+            fn GetStdHandle(which: u32) -> isize;
+            fn SetStdHandle(which: u32, handle: isize) -> i32;
+            fn CloseHandle(handle: isize) -> i32;
+        }
+        const STD_ERROR: u32 = -12i32 as u32;
+        let attributes = Security { len: std::mem::size_of::<Security>() as u32, descriptor: std::ptr::null_mut(), inherit: 1 };
+        let (mut read, mut write) = (0isize, 0isize);
+        // SAFETY: the pipe's two ends are ours; standard error is swapped for the call only, then put back.
+        let before = unsafe {
+            assert_ne!(CreatePipe(&mut read, &mut write, &attributes, 0), 0);
+            let before = GetStdHandle(STD_ERROR);
+            SetStdHandle(STD_ERROR, write);
+            before
+        };
+        let words: Vec<String> = ["cmd", "/d", "/c", "ping -n 5 127.0.0.1 >nul"].iter().map(|w| w.to_string()).collect();
+        let pid = super::start_outliving(&words, "unused");
+        unsafe {
+            SetStdHandle(STD_ERROR, before);
+            CloseHandle(write);
+        }
+        let pid = pid.expect("the keeper starts");
+        let started = std::time::Instant::now();
+        let mut rest = Vec::new();
+        // SAFETY: `read` is ours and handed over once.
+        let _ = unsafe { std::fs::File::from_raw_handle(read as _) }.read_to_end(&mut rest);
+        let waited = started.elapsed();
+        super::end_process(pid);
+        assert!(waited < std::time::Duration::from_secs(2), "the outliving child kept the reader's pipe open {waited:?}");
     }
 
     #[test]
