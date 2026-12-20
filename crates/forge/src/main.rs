@@ -276,6 +276,7 @@ fn still_reserved(run: &[forge_os::Running], ram: u64) -> u64 {
 fn admission(lock: &str, project: Option<&str>, reserve_mb: u64, dir: &Path, cap: u32) -> Result<Admitted, String> {
     let cores = u32::try_from(forge_os::places()).unwrap_or(u32::MAX);
     let mut told = false;
+    let mut declared: Option<forge_os::admit::Waiting> = None;
     // THE TRINITY, rule 3: this wait has the machine's ONE limit (the door's `wait-limit-s`), never its own.
     let (began, limit_s) = (Instant::now(), forge_os::wait_limit_s());
     loop {
@@ -296,6 +297,9 @@ fn admission(lock: &str, project: Option<&str>, reserve_mb: u64, dir: &Path, cap
         drop(arbiter);
         let Some(oldest) = run.iter().min_by_key(|r| r.started).map(|r| r.index) else { continue };
         if !told {
+            // 🛑 This wait is declared in the caller's wait report (admit's ONE writer, closed when this function
+            // returns): a bench takes it off its limit (2026-12-20: a bench step cut at 60 s, its build green).
+            declared.get_or_insert_with(|| forge_os::admit::waiting("arbiter"));
             say(&format!("waiting for room: {} build(s) running, {room} MB free beside them, this build needs {}", run.len(), need.map_or("an unmeasured amount".into(), |n| format!("{} MB a job, {} MB at most", n.per_job_mb, n.whole_mb))));
             told = true;
         }
@@ -550,10 +554,13 @@ fn make_room(s: &Settings, work: &Path, target: &Path) -> (bool, bool) {
 /// `make-room` commands in order while `short()` still holds, measured before each: any ran.
 fn make_room_while(s: &Settings, work: &Path, short: &dyn Fn() -> bool) -> bool {
     let mut ran = false;
+    let mut declared: Option<forge_os::admit::Waiting> = None;
     for cmd in &s.make_room {
         if !short() {
             break;
         }
+        // 🛑 Making room is waiting for room: declared in the caller's wait report (see `admission`).
+        declared.get_or_insert_with(|| forge_os::admit::waiting("make-room"));
         ran = true;
         let m = match forge_os::run(cmd, work) {
             Ok(c) => format!("make-room: {} => {c}", cmd.join(" ")),
@@ -1220,5 +1227,24 @@ mod tests {
         assert_eq!(body.matches("door_wait(s, &mut adm,").count(), 2, "both door waits (cores, memory) go through door_wait");
         let sabotaged = "fn run() {\n    let r = forge_os::start(&job, adm.ceiling, beside, s.priority, true, adm.jobs);\n}\n";
         assert_eq!(waits_outside_door_wait(sabotaged).len(), 1, "a waiting start outside door_wait is seen");
+    }
+
+    /// Body of `fn <name>(` up to its closing brace at the start of a line.
+    fn body_of<'a>(src: &'a str, name: &str) -> &'a str {
+        let from = src.find(&format!("\nfn {name}(")).map_or("", |i| &src[i..]);
+        from.find("\n}\n").map_or(from, |e| &from[..e])
+    }
+
+    /// Every wait for room forge does ON ITS OWN is declared in the caller's wait report (`admit::waiting`), so a bench
+    /// takes it off its limit (2026-12-20: a bench step cut at 60 s while its build was green). Sabotage: the
+    /// declaration removed from one of them is seen.
+    #[test]
+    fn every_wait_of_forges_own_is_declared_in_the_wait_report() {
+        let src = include_str!("main.rs");
+        for f in ["admission", "make_room_while"] {
+            assert!(body_of(src, f).contains("admit::waiting("), "{f} waits for room without declaring it");
+        }
+        let sabotaged = src.replacen("admit::waiting(\"arbiter\")", "None.unwrap()", 1);
+        assert!(!body_of(&sabotaged, "admission").contains("admit::waiting("), "the guard sees a wait left undeclared");
     }
 }
