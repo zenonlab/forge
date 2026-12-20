@@ -167,7 +167,7 @@ fn hold_lock() -> i32 {
             Ok(a) => Some(a),
             Err(e) => {
                 say(&e);
-                return REFUSED;
+                return forge_decide::door_exit(&e, forge_os::GAVE_UP);
             }
         }
     };
@@ -193,6 +193,31 @@ struct Admitted {
     alone: bool,
     /// The memory ceiling asked of the door, (min, max) MB (forge_decide::ceiling).
     ceiling: (u64, u64),
+    /// What the arbiter reserved for it (MB): written back on its place once the door admits it (`door_wait`).
+    reserved: u64,
+}
+
+/// THE TRINITY, rule 3 (2026-12-20): the ONE way a build waits at the memory door. While it waits its place reserves
+/// NOTHING, so a build that fits starts beside it (paid 2026-12-07, 12-19, 12-20: a waiting build kept up to 5 590 MB
+/// reserved 18 min, 45 min, 39 min, every other build waited behind it with no cargo running). Once admitted, three
+/// earlier decisions are kept, each by name (read from their commits before this change):
+/// - 18bb2c0 « the youngest gives way »: `started` becomes the moment it really starts, never when it queued;
+/// - 12/12 crowded need: `alone` is read AGAIN, so a build that others joined while it waited measures « crowded »
+///   (provisional), never a false lone need written as a floor;
+/// - 18bb2c0 `still_reserved`: its reservation and the RAM left are written back as of now.
+/// ⚠️ NEVER call `forge_os::start` with `wait: true` anywhere else (test `a_build_waits_at_the_door_only_through_door_wait`).
+#[allow(clippy::too_many_arguments)]
+fn door_wait(s: &Settings, adm: &mut Admitted, job: &str, beside: u64, needs: &[&str], program: &str, args: &[String], work: &Path, env: &[(&str, String)], wsl_unit: Option<&str>, waited: &mut Duration) -> Result<(std::process::Child, forge_os::TreeGuard), String> {
+    adm.place.reserve(&s.lock, 0, 0, adm.jobs);
+    let at_door = Instant::now();
+    let r = forge_os::start(job, adm.ceiling, beside, s.priority, true, adm.jobs, needs, program, args, work, env, wsl_unit);
+    *waited += at_door.elapsed();
+    let ram = forge_os::memory_left(forge_os::reading(work));
+    adm.place.started = forge_os::now_ms();
+    adm.place.reserve(&s.lock, adm.reserved, ram.unwrap_or(0), adm.jobs);
+    adm.start_ram = ram;
+    adm.alone = forge_os::running(&s.lock, Some(adm.place.index)).is_empty();
+    r
 }
 
 /// What the running builds reserved and have not taken yet (MB): each is deemed to have taken what RAM fell
@@ -208,6 +233,8 @@ fn still_reserved(run: &[forge_os::Running], ram: u64) -> u64 {
 fn admission(lock: &str, project: Option<&str>, reserve_mb: u64, dir: &Path, cap: u32) -> Result<Admitted, String> {
     let cores = u32::try_from(forge_os::places()).unwrap_or(u32::MAX);
     let mut told = false;
+    // THE TRINITY, rule 3: this wait has the machine's ONE limit (the door's `wait-limit-s`), never its own.
+    let (began, limit_s) = (Instant::now(), forge_os::wait_limit_s());
     loop {
         let arbiter = forge_os::lock(lock)?;
         let ram = forge_os::memory_left(forge_os::reading(dir));
@@ -220,7 +247,7 @@ fn admission(lock: &str, project: Option<&str>, reserve_mb: u64, dir: &Path, cap
             let reserved = need.map_or(room, |n| n.reserve(jobs));
             if let Some(place) = forge_os::take_place(lock, reserved, ram.unwrap_or(0), jobs)? {
                 drop(arbiter);
-                return Ok(Admitted { place, jobs, start_ram: ram, alone: run.is_empty(), ceiling: forge_decide::ceiling(need, reserved, room) });
+                return Ok(Admitted { place, jobs, start_ram: ram, alone: run.is_empty(), ceiling: forge_decide::ceiling(need, reserved, room), reserved });
             }
         }
         drop(arbiter);
@@ -229,7 +256,11 @@ fn admission(lock: &str, project: Option<&str>, reserve_mb: u64, dir: &Path, cap
             say(&format!("waiting for room: {} build(s) running, {room} MB free beside them, this build needs {}", run.len(), need.map_or("an unmeasured amount".into(), |n| format!("{} MB a job, {} MB at most", n.per_job_mb, n.whole_mb))));
             told = true;
         }
-        forge_os::wait_place(lock, oldest)?;
+        // ⚠️ NEVER `wait_place` here (no limit): the waiter gives up, holding nothing (no place taken yet).
+        let left = Duration::from_millis(forge_os::until_limit_ms(limit_s, began.elapsed().as_millis()));
+        if left.is_zero() || !forge_os::wait_place_within(lock, oldest, left)? {
+            return Err(format!("{}{} s of waiting for room (wait-limit-s: never an endless wait): {} build(s) running, {room} MB free beside them", forge_os::GAVE_UP, began.elapsed().as_secs(), run.len()));
+        }
     }
 }
 
@@ -550,7 +581,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         Ok(a) => a,
         Err(e) => {
             say(&e);
-            return REFUSED;
+            return forge_decide::door_exit(&e, forge_os::GAVE_UP);
         }
     };
     let f = floors(s);
@@ -654,10 +685,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 let l = format!("waiting for cores ({e})");
                 say(&l);
                 journal(s, &l);
-                let at_door = Instant::now();
-                let r = forge_os::start(&job, adm.ceiling, beside, s.priority, true, adm.jobs, &needs, program, &args, &work, &env, wsl_unit.as_deref());
-                waited += at_door.elapsed();
-                r
+                door_wait(s, &mut adm, &job, beside, &needs, program, &args, &work, &env, wsl_unit.as_deref(), &mut waited)
             }
             Err(e) if e.starts_with(forge_os::DOOR_REFUSED) => {
                 let l = forge_decide::door_refused(&e, !s.make_room.is_empty());
@@ -676,7 +704,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                         Ok(a) => a,
                         Err(e) => {
                             say(&e);
-                            return REFUSED;
+                            return forge_decide::door_exit(&e, forge_os::GAVE_UP);
                         }
                     };
                     continue;
@@ -700,16 +728,13 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                             Ok(a) => a,
                             Err(e) => {
                                 say(&e);
-                                return REFUSED;
+                                return forge_decide::door_exit(&e, forge_os::GAVE_UP);
                             }
                         };
                         continue;
                     }
                 }
-                let at_door = Instant::now();
-                let r = forge_os::start(&job, adm.ceiling, beside, s.priority, true, adm.jobs, &needs, program, &args, &work, &env, wsl_unit.as_deref());
-                waited += at_door.elapsed();
-                r
+                door_wait(s, &mut adm, &job, beside, &needs, program, &args, &work, &env, wsl_unit.as_deref(), &mut waited)
             }
             r => r,
         };
@@ -720,7 +745,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             }
             Err(e) => {
                 say(&e);
-                return REFUSED;
+                return forge_decide::door_exit(&e, forge_os::GAVE_UP);
             }
         };
         // The KERNEL says when cargo ends (a waiting thread), never a polling loop: the main thread only wakes
@@ -914,7 +939,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                     Ok(a) => a,
                     Err(e) => {
                         say(&e);
-                        return REFUSED;
+                        return forge_decide::door_exit(&e, forge_os::GAVE_UP);
                     }
                 };
             }
@@ -1026,5 +1051,35 @@ mod tests {
     #[test]
     fn nothing_builds_before_the_build_starts() {
         assert!(!BUILDING.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// The `forge_os::start` calls that WAIT (`s.priority, true,`) outside `door_wait`: each one would hold its
+    /// place's whole reservation while it waits (the Trinity's rule 3).
+    fn waits_outside_door_wait(src: &str) -> Vec<String> {
+        let body = src.split("\nmod tests {").next().unwrap_or(src);
+        let mut out = Vec::new();
+        let mut inside = false;
+        for l in body.lines() {
+            if l.starts_with("fn door_wait(") {
+                inside = true;
+            } else if inside && l.starts_with('}') {
+                inside = false;
+            } else if !inside && l.contains("forge_os::start(") && l.contains("s.priority, true,") {
+                out.push(l.trim().to_string());
+            }
+        }
+        out
+    }
+
+    /// THE TRINITY, rule 3: a build waits at the memory door ONLY through `door_wait`, which reserves nothing while
+    /// it waits. Sabotage seen red: a waiting `forge_os::start` written back in `run` (as it was until 2026-12-20).
+    #[test]
+    fn a_build_waits_at_the_door_only_through_door_wait() {
+        let src = include_str!("main.rs");
+        assert_eq!(waits_outside_door_wait(src), Vec::<String>::new());
+        let body = src.split("\nmod tests {").next().unwrap_or(src);
+        assert_eq!(body.matches("door_wait(s, &mut adm,").count(), 2, "both door waits (cores, memory) go through door_wait");
+        let sabotaged = "fn run() {\n    let r = forge_os::start(&job, adm.ceiling, beside, s.priority, true, adm.jobs);\n}\n";
+        assert_eq!(waits_outside_door_wait(sabotaged).len(), 1, "a waiting start outside door_wait is seen");
     }
 }

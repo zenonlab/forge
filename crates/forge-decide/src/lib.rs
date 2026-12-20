@@ -8,6 +8,15 @@ pub const REFUSED: i32 = 4;
 pub const OVER_CEILING: i32 = 5;
 pub const OVER_BUDGET: i32 = 6;
 pub const CUT: i32 = 7;
+/// THE TRINITY, rule 3 (2026-12-20): gave up waiting past `wait-limit-s` (for room, for cores, for a place). The
+/// machine was busy, the code was never judged: a bench reads 3 as UNKNOWN (`unknown-code 3`), never RED.
+pub const GAVE_UP: i32 = 3;
+
+/// The exit code of a door error: `gave_up_words` (`admit::decide::GAVE_UP`, passed in: this crate is pure and
+/// knows no door) ⇒ GAVE_UP, anything else ⇒ REFUSED.
+pub fn door_exit(error: &str, gave_up_words: &str) -> i32 {
+    if error.contains(gave_up_words) { GAVE_UP } else { REFUSED }
+}
 
 /// What the machine has left, in MB; `None` = this OS cannot tell (said once, never guessed).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -959,5 +968,20 @@ mod tests {
         assert_eq!(measured_per_job(8000, 5000, 3, false, Some(700)), Some(700), "crowded: keep the lone measure");
         assert_eq!(measured_per_job(8000, 5000, 3, false, None), Some(1000), "nothing known: a safe over-estimate");
         assert_eq!(measured_per_job(8000, 9000, 3, true, Some(700)), Some(700), "nothing used: keep");
+    }
+}
+
+#[cfg(test)]
+mod gave_up_tests {
+    use super::*;
+
+    /// A wait that reached its limit is 3 (UNKNOWN to a bench), every other door error stays 4 (REFUSED).
+    #[test]
+    fn a_wait_past_its_limit_exits_unknown_never_refused() {
+        let words = "gave up after ";
+        assert_eq!(door_exit("REFUSED by the memory door: gave up after 600 s of waiting (wait-limit-s…)", words), GAVE_UP);
+        assert_eq!(door_exit("REFUSED by the memory door: memory left 10 MB < …", words), REFUSED);
+        assert_eq!(GAVE_UP, 3, "the fleet's unknown-code");
+        assert!(![REFUSED, OVER_CEILING, OVER_BUDGET, CUT].contains(&GAVE_UP), "one meaning per code");
     }
 }

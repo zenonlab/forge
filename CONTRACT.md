@@ -139,3 +139,11 @@ changing its clause in the same commit.
   parent born after forge = a reused pid = gone (WSL ends a Windows program, never its children). Unix: the
   caller's process group carries forge (declared, not proven). Tests: `forge-os::win::tests::a_process_end_is_seen_by_the_kernel_and_its_parent_is_named`,
   `caller_guard::the_caller_watch_is_armed_before_the_first_wait`.
+- F17. THE TRINITY, rule 3 (2026-12-20): no wait of forge is endless, and a build that waits holds nothing.
+  Every wait (a place of the arbiter, the memory door, its cores) ends at the door's ONE limit `wait-limit-s`
+  (admit's machine file, default 600 s, read by `forge_os::wait_limit_s`): past it forge exits 3, its line opening
+  with `admit::decide::GAVE_UP` (« gave up after N s of waiting »), and whoever held the room keeps it. While a
+  build waits at the door its place reserves 0 MB (`door_wait`, the ONE waiting call); once admitted it writes back
+  its reservation, its start time (the youngest gives way) and `alone` read again (a crowded need stays provisional).
+  Tests: `forge-decide::a_wait_past_its_limit_exits_unknown_never_refused`, `forge-os::a_wait_for_a_place_ends_at_its_limit`,
+  `forge::a_build_waits_at_the_door_only_through_door_wait`.

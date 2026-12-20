@@ -84,7 +84,8 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       waited for room and was cut at 120 s, an assay build waited too; same symptom as arch-config a-faire « no output
       for 600 s »). PART DONE 07/12 (18 min seen again): the door is asked without waiting first; refused ⇒ said
       (forge_decide::door_refused), make-room run while the door still refuses (stops an idle bench VM), then the wait.
-      Left: waiting at the door releases the forge place, and the budget counts that wait; proven by a test where a
+      PART DONE 20/12 (F17): waiting at the door reserves 0 MB and every wait ends at wait-limit-s (exit 3). Left: the
+      place itself still counts as a running build (an UNMEASURED build waits for it to run alone), and the budget counts that wait; proven by a test where a
       door holder makes a second forge build wait without blocking a third.
 - [ ] The memory door wakes a waiter only when a HOLDER ends (07/12 15:40: `forge test` waiting for 2 685 + 512 MB
       while the door had 3 358 MB, the bench VM its only holder, idle for 10 min). Done = a waiter re-decides when
@@ -134,7 +135,7 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       NO lease left (the lease unit had ended), then that build waited at the door 3 h (4 s of CPU) for the room
       its own refilled zone took; the bench pass behind it never ended. Done also when a zone refilled for a
       build is a lease again before that build asks the door.
-- [ ] A build waiting AT THE DOOR (admitted by the arbiter, refused by admit) keeps its place and its whole
+- [ ] PART DONE 20/12 (F17, door_wait: 0 MB reserved while it waits). A build waiting AT THE DOOR (admitted by the arbiter, refused by admit) kept its place and its whole
       reservation (`this build's place stays held`): 2026-12-19 an assay build needing 252 MB a job waited
       45 min behind a coquille build reserving 5,544 MB that never started cargo. A place held only waits for the
       door must not count as running for other builds that fit; test: a second small build starts while the

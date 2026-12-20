@@ -18,7 +18,8 @@ what the others left on the RAM disk, so nobody could evict what sleeps, and eve
     forge --hold-lock                one build place alone, held until stdin closes (wrappers)
 
 Exit codes: cargo's own; 4 refused (drive missing, settings, floors before start); 5 over the size
-ceiling; 6 over the time budget (cargo's own tree stopped); 7 cut under a floor or memory pressure. 4 and 6 are the codes of the
+ceiling; 6 over the time budget (cargo's own tree stopped); 7 cut under a floor or memory pressure; 3 gave up waiting past the door's `wait-limit-s` (the machine was busy:
+UNKNOWN to a bench, never a failure). 4 and 6 are the codes of the
 scripts forge replaced: their callers kept working unchanged.
 
 ## Settings: two files, every key required

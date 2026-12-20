@@ -230,6 +230,15 @@ pub struct Place {
     _lock: MachineLock,
 }
 
+impl Place {
+    /// THE TRINITY, rule 3 (2026-12-20): a build that WAITS holds nothing. Rewrites what this place reserves in its
+    /// note (read by every other build's arbiter). Paid: a build waiting at the memory door kept 5 590 MB reserved
+    /// 39 minutes, every other build waited behind it, nothing compiled. ⚠️ Called only by forge's `door_wait`.
+    pub fn reserve(&self, lock: &str, reserved_mb: u64, start_ram_mb: u64, jobs: u32) {
+        write_shared(&place_note(lock, self.index), &format!("{reserved_mb} {start_ram_mb} {} {jobs}\n", self.started));
+    }
+}
+
 /// A running build as its note says: reserved MB, RAM available when it started, start time (ms).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Running {
@@ -277,6 +286,22 @@ pub fn running(lock: &str, own: Option<usize>) -> Vec<Running> {
 pub fn wait_place(lock: &str, i: usize) -> Result<(), String> {
     drop(self::lock(&place_name(lock, i))?);
     Ok(())
+}
+
+/// THE TRINITY, rule 3: `wait_place`, never longer than `limit`. `Ok(false)` = the limit came first: the caller gives
+/// up and exits (the waiting thread, still blocked in the kernel, ends with the process: nothing is held by it).
+/// A thread, not a timed lock: flock has no timeout, and one way for the three systems.
+pub fn wait_place_within(lock: &str, i: usize, limit: std::time::Duration) -> Result<bool, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let name = place_name(lock, i);
+    std::thread::spawn(move || {
+        let _ = tx.send(self::lock(&name).map(drop));
+    });
+    match rx.recv_timeout(limit) {
+        Ok(r) => r.map(|()| true),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(false),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err("waiting for a place: the waiting thread ended".into()),
+    }
 }
 
 /// Linux memory pressure, "full avg10" of `/proc/pressure/memory`; `None` elsewhere or without PSI.
@@ -440,6 +465,17 @@ pub fn door_promised_mb() -> u64 {
     let Ok(s) = admit::settings() else { return 0 };
     admit::holders(&s).iter().filter(|h| !h.name.starts_with(BUILD_JOB)).map(|h| h.may_grow_mb()).sum()
 }
+
+/// THE TRINITY, rule 3: the machine's ONE wait limit (s), owned by the memory door's machine file (`wait-limit-s`).
+/// forge's own wait for a place uses it too, so no wait of the machine lasts longer. Unreadable file: the door's
+/// default (the door itself then refuses by name).
+pub fn wait_limit_s() -> u64 {
+    admit::settings().map_or(admit::decide::DEFAULT_WAIT_LIMIT_S, |s| s.wait_limit_s)
+}
+
+/// The words that open every give-up line (`admit::decide::GAVE_UP`), so forge's own say the same.
+pub const GAVE_UP: &str = admit::decide::GAVE_UP;
+pub use admit::decide::until_limit_ms;
 
 /// The word forge writes to its guard when the build ended or forge stopped it: the guard stops nothing.
 #[cfg(unix)]
@@ -1302,5 +1338,22 @@ mod shell_paths {
         for not in ["/usr/bin", "/", "", "c/work", "/1/x", "/cx"] {
             assert_eq!(shell_drive_path(not), None, "{not}");
         }
+    }
+}
+
+#[cfg(test)]
+mod bounded_wait {
+    /// THE TRINITY, rule 3: a wait for a place ends at its limit while the place stays held, and at once when the
+    /// place is free. Sabotage seen red: `recv()` without the limit (the test then never ends: its runner cuts it).
+    #[test]
+    fn a_wait_for_a_place_ends_at_its_limit() {
+        let lock = format!("forge-test-bounded-{}", std::process::id());
+        let held = super::take_place(&lock, 0, 0, 1).unwrap().expect("a free place");
+        let began = std::time::Instant::now();
+        assert_eq!(super::wait_place_within(&lock, held.index, std::time::Duration::from_millis(300)), Ok(false));
+        assert!(began.elapsed() < std::time::Duration::from_secs(5), "{:?}", began.elapsed());
+        let i = held.index;
+        drop(held);
+        assert_eq!(super::wait_place_within(&lock, i, std::time::Duration::from_secs(5)), Ok(true));
     }
 }
