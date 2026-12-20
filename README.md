@@ -13,7 +13,10 @@ what the others left on the RAM disk, so nobody could evict what sleeps, and eve
     forge --evict-idle all           the lease's release: every idle build directory goes, a held one never
     forge --install <bin> <folder>   copies target/release/<bin> into <folder>: the installed one renamed aside,
                                      every old copy the OS lets go of removed, the held ones said; refused (4)
-                                     when a source of the project (.rs, Cargo.toml/lock) is newer than it
+                                     when a source of the project (.rs, Cargo.toml/lock) is newer than it;
+                                     installing forge completes the machine file beside it (--fill-machine)
+    forge --fill-machine <file>      adds every optional key the machine file lacks, OFF, and says which;
+                                     a required key missing is a named refusal
     forge --check                    the settings read whole
     forge --hold-lock                one build place alone, held until stdin closes (wrappers)
 
@@ -30,6 +33,10 @@ scripts forge replaced: their callers kept working unchanged.
   ship it.
 - `FORGE_<KEY>` (upper case, `-` becomes `_`) overrides one key for one run.
 - A key missing, unknown, repeated or malformed is a named refusal, never a default.
+- Every key is either REQUIRED (no value fits every machine: paths, lock, floors, budget, rank) or OPTIONAL with
+  ONE off value (`forge_config::OFF`). `forge --fill-machine` writes the missing optional ones, off, into a machine
+  file, and `forge --install forge` runs it with the binary it just installed: a new key never makes an existing
+  machine refuse its builds. Tests and installers write the required keys only and let forge complete the rest.
 
 | key | meaning |
 | --- | --- |

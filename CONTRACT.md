@@ -154,3 +154,11 @@ changing its clause in the same commit.
   its reservation, its start time (the youngest gives way) and `alone` read again (a crowded need stays provisional).
   Tests: `forge-decide::a_wait_past_its_limit_exits_unknown_never_refused`, `forge-os::a_wait_for_a_place_ends_at_its_limit`,
   `forge::a_build_waits_at_the_door_only_through_door_wait`.
+- F18. ONE list of keys (2026-12-20): `forge_config::KEYS` splits into `REQUIRED` and `OFF` (each optional key's
+  ONE off value), every key in exactly one. `forge --fill-machine <file>` appends the missing `OFF` keys (text
+  otherwise kept byte for byte, written aside then renamed) and refuses by name a missing required machine key;
+  `forge --install forge` runs it with the binary it installed, so binary and machine file change together. No
+  test, script or installer writes the list of keys again. Tests: `forge-config::every_key_is_required_or_has_an_off_value`,
+  `door::an_evicted_build_directory_is_parked_and_comes_back_at_the_next_build` (the CLI completes a file).
+- F6e (addition). Before a whole machine stops (Windows service stop or shutdown, Linux shutdown), its caller runs
+  `forge --evict-idle all`: every idle directory is parked before the RAM disk goes.

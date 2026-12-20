@@ -68,6 +68,37 @@ fn newest_source(dir: &Path, ms: &dyn Fn(std::io::Result<std::fs::Metadata>) -> 
     }
 }
 
+/// `forge --fill-machine <file>`: completes a machine file with the off value of every optional key it lacks
+/// (`forge_config::fill_machine`, the ONE list), says which, refuses by name a missing required key. Written
+/// whole aside then renamed: the RAM disk's service reads this file every minute, never a half-written one.
+fn fill_machine_file(p: &Path) -> i32 {
+    let text = match std::fs::read_to_string(p) {
+        Ok(t) => t,
+        Err(e) => {
+            say(&format!("--fill-machine: {} unreadable: {e}", p.display()));
+            return REFUSED;
+        }
+    };
+    let (out, added) = match forge_config::fill_machine(&text) {
+        Ok(x) => x,
+        Err(e) => {
+            say(&format!("--fill-machine: {}: {e}", p.display()));
+            return REFUSED;
+        }
+    };
+    if added.is_empty() {
+        println!("{}: every key written", p.display());
+        return 0;
+    }
+    let part = p.with_extension("conf.forge-part");
+    if let Err(e) = std::fs::write(&part, out).and_then(|()| std::fs::rename(&part, p)) {
+        say(&format!("--fill-machine: {} not written: {e}", p.display()));
+        return REFUSED;
+    }
+    say(&format!("{}: {} added, each off", p.display(), added.join(", ")));
+    0
+}
+
 /// `forge --install <binary> <folder>`: copies `<target>/release/<binary>` (exe suffix of this OS) into
 /// `<folder>`, the installed one renamed aside first, then removes EVERY old copy the OS lets go of and
 /// says which it kept (held by a running process). Born 2026-12-10: 7 copies piled up in a release folder,
@@ -101,6 +132,18 @@ fn install(s: &Settings, binary: &str, folder: &Path) -> i32 {
     if let Err(e) = std::fs::copy(&built, &dest) {
         say(&format!("--install: copy to {} failed: {e}", dest.display()));
         return REFUSED;
+    }
+    // ⚠️ The machine file beside the binary is completed BY THE BINARY JUST INSTALLED (it knows its own keys,
+    // the forge running this install may be older): binary and file change together, never one without the other.
+    let machine = folder.join(MACHINE_FILE);
+    if binary == "forge" && machine.is_file() {
+        match std::process::Command::new(&dest).arg("--fill-machine").arg(&machine).status() {
+            Ok(st) if st.success() => {}
+            other => {
+                say(&format!("--install: {} installed, but {} not completed ({other:?}): every build would be refused", dest.display(), machine.display()));
+                return REFUSED;
+            }
+        }
     }
     let names: Vec<String> = std::fs::read_dir(folder)
         .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
@@ -1067,6 +1110,10 @@ fn main() {
     }
     if args.len() == 2 && args[0] == "--evict-idle" && args[1] == "all" {
         std::process::exit(evict_idle(true));
+    }
+    // Before any settings are read: the file it completes may lack a key this forge requires.
+    if args.len() == 2 && args[0] == "--fill-machine" {
+        std::process::exit(fill_machine_file(Path::new(&args[1])));
     }
     let code = match load(&mut args) {
         Err(e) => {

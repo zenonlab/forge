@@ -13,6 +13,58 @@ use std::collections::BTreeMap;
 /// Every key forge reads, in the order a project file is written.
 pub const KEYS: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "ceiling-mb", "cache", "evict-root", "runner", "make-room", "bring-drive", "linux", "ceiling-exit", "ram-target", "priority", "needs", "park", "park-max-mb"];
 
+/// The keys no value fits every machine (paths, lock, floors, budget, rank) or that a project names: a file
+/// that lacks one is REFUSED by name, never completed. ⚠️ Every key of `KEYS` is in EXACTLY one of `REQUIRED`
+/// and `OFF` (test `every_key_is_required_or_has_an_off_value`): a new key cannot be added without choosing.
+pub const REQUIRED: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "priority"];
+
+/// The keys a project names, never a machine file (`fill_machine` does not ask for them).
+pub const PROJECT_KEYS: &[&str] = &["name", "workdir"];
+
+/// The value that turns each optional feature OFF, right on any machine. The ONE place these values live:
+/// `fill_machine` writes them, `forge --install` and `forge --fill-machine` call it, tests and installers build
+/// their files through it. ⚠️ NEVER write this list anywhere else (a copy drifts: 2026-12-20, a script of the
+/// RAM disk's tests lacked `park` and refused every run once the key was born).
+pub const OFF: &[(&str, &str)] = &[
+    ("ceiling-mb", "none"),
+    ("cache", "none"),
+    ("evict-root", "none"),
+    ("runner", "none"),
+    ("make-room", "none"),
+    ("bring-drive", "none"),
+    ("linux", "none"),
+    ("ceiling-exit", "none"),
+    ("ram-target", "no"),
+    ("needs", "none"),
+    ("park", "none"),
+    ("park-max-mb", "0"),
+];
+
+/// A machine file completed: every `OFF` key it lacks is appended with its off value, its text otherwise kept
+/// byte for byte (comments, order); the keys appended are returned so the caller SAYS them. A machine key of
+/// `REQUIRED` it lacks is a named refusal: no value fits every machine. Unknown or repeated keys: refused (`read`).
+/// Expand, never contract: a new optional key reaches every machine OFF, the old binary never sees it because
+/// `forge --install` completes the file beside the binary it installs (binary and file change together).
+pub fn fill_machine(text: &str) -> Result<(String, Vec<&'static str>), String> {
+    let m = read(text, "machine.conf")?;
+    let missing: Vec<&str> = REQUIRED.iter().filter(|k| !PROJECT_KEYS.contains(k) && !m.contains_key(*k)).copied().collect();
+    if !missing.is_empty() {
+        return Err(format!("REFUSED: machine.conf: {} missing (no value fits every machine: write it)", missing.join(", ")));
+    }
+    let mut out = text.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    let mut added = Vec::new();
+    for (k, v) in OFF {
+        if !m.contains_key(k) {
+            out.push_str(&format!("{k} {v}\n"));
+            added.push(*k);
+        }
+    }
+    Ok((out, added))
+}
+
 /// A project's settings, read whole before anything runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -239,11 +291,34 @@ pub fn parse_named(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<St
 mod tests {
     use super::*;
 
-    const FULL: &str = "name p\nworkdir .\ntarget R:\\cargo-target\\p # build\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\npark none\npark-max-mb 0\n";
+    /// The machine part every test starts from: the required keys, the rest completed by `fill_machine` (never a copy).
+    const MACHINE: &str = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\npriority 1\nevict-root R:\\cargo-target\n";
+    static FULL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("name p\nworkdir .\n{}", fill_machine(MACHINE).unwrap().0.replace("{name}", "p # build")));
+
+    /// Every key is required or has its off value, never both, never neither; a machine file of the required keys
+    /// alone is completed into one that reads whole, completing twice adds nothing, a required key missing is named.
+    #[test]
+    fn every_key_is_required_or_has_an_off_value() {
+        for k in KEYS {
+            let (req, off) = (REQUIRED.contains(k), OFF.iter().any(|(o, _)| o == k));
+            assert!(req != off, "{k}: required {req}, off value {off}: exactly one");
+        }
+        assert_eq!(REQUIRED.len() + OFF.len(), KEYS.len(), "a key outside KEYS");
+        let (filled, added) = fill_machine("target R:\\t\\{name}\ntemp R:\\tmp\nlock L\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\npriority 1").unwrap();
+        assert_eq!(added.len(), OFF.len());
+        let s = machine_settings(&filled, &no_env).unwrap();
+        assert_eq!((s.park, s.park_max_mb, s.cache, s.evict_root, s.ram_target), (None, 0, None, None, false));
+        assert_eq!(fill_machine(&filled).unwrap(), (filled.clone(), vec![]), "completed twice");
+        let kept = fill_machine("# mine\ntarget x\ntemp t\nlock L\nbudget-s 1\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\npriority 1\npark D:\\p\n").unwrap();
+        assert!(kept.0.starts_with("# mine\ntarget x\n") && kept.0.contains("park D:\\p\n") && !kept.1.contains(&"park"), "a written value was touched");
+        let err = fill_machine("temp t\nlock L\nbudget-s 1\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\n").unwrap_err();
+        assert!(err.contains("target, priority missing"), "{err}");
+        assert!(fill_machine("target x\nbogus 1\n").unwrap_err().contains("unknown key"));
+    }
 
     #[test]
     fn priority_is_a_rank_from_0_to_255() {
-        assert_eq!(parse(FULL, "", &no_env).unwrap().priority, 1);
+        assert_eq!(parse(&FULL, "", &no_env).unwrap().priority, 1);
         assert_eq!(parse(&FULL.replace("priority 1", "priority 0"), "", &no_env).unwrap().priority, 0);
         assert!(parse(&FULL.replace("priority 1", "priority 256"), "", &no_env).unwrap_err().contains("0 to 255"));
         assert!(parse(&FULL.replace("priority 1\n", ""), "", &no_env).is_err());
@@ -254,14 +329,14 @@ mod tests {
     fn a_park_names_its_folder_and_its_ceiling() {
         let s = parse(&FULL.replace("park none\npark-max-mb 0", "park D:\\forge-park\npark-max-mb 9000"), "", &no_env).unwrap();
         assert_eq!((s.park.as_deref(), s.park_max_mb), (Some("D:\\forge-park"), 9000));
-        assert_eq!(parse(FULL, "", &no_env).unwrap().park, None);
+        assert_eq!(parse(&FULL, "", &no_env).unwrap().park, None);
         assert!(parse(&FULL.replace("park none", "park D:\\p"), "", &no_env).unwrap_err().contains("park-max-mb"), "a park without a ceiling was accepted");
         assert!(parse(&FULL.replace("park-max-mb 0\n", ""), "", &no_env).unwrap_err().contains("\"park-max-mb\" missing"));
     }
 
     #[test]
     fn needs_names_the_door_jobs_a_build_needs() {
-        assert!(parse(FULL, "", &no_env).unwrap().needs.is_empty());
+        assert!(parse(&FULL, "", &no_env).unwrap().needs.is_empty());
         let two = parse(&FULL.replace("needs none", "needs coquille build zone ; bench VM"), "", &no_env).unwrap();
         assert_eq!(two.needs, ["coquille build zone", "bench VM"], "names kept whole, spaces inside, trimmed around");
         assert!(parse(&FULL.replace("needs none", "needs a;;b"), "", &no_env).unwrap_err().contains("empty name"));
@@ -270,21 +345,21 @@ mod tests {
 
     #[test]
     fn ram_target_is_yes_or_no() {
-        assert!(!parse(FULL, "", &no_env).unwrap().ram_target);
+        assert!(!parse(&FULL, "", &no_env).unwrap().ram_target);
         assert!(parse(&FULL.replace("ram-target no", "ram-target yes"), "", &no_env).unwrap().ram_target);
         assert!(parse(&FULL.replace("ram-target no", "ram-target 1"), "", &no_env).unwrap_err().contains("yes or no"));
     }
 
     #[test]
     fn ceiling_exit_is_a_code_or_none() {
-        assert_eq!(parse(FULL, "", &no_env).unwrap().ceiling_exit, None);
+        assert_eq!(parse(&FULL, "", &no_env).unwrap().ceiling_exit, None);
         assert_eq!(parse(&FULL.replace("ceiling-exit none", "ceiling-exit 12"), "", &no_env).unwrap().ceiling_exit, Some(12));
         assert!(parse(&FULL.replace("ceiling-exit none", "ceiling-exit x"), "", &no_env).unwrap_err().contains("exit code"));
     }
 
     #[test]
     fn runner_and_make_room_split_into_commands_and_words() {
-        let s = parse(FULL, "", &no_env).unwrap();
+        let s = parse(&FULL, "", &no_env).unwrap();
         assert_eq!((s.runner, s.make_room.len(), s.bring_drive), (None, 0, None));
         let b = parse(&FULL.replace("bring-drive none", "bring-drive {linux} sh up.sh"), "", &no_env).unwrap();
         assert_eq!(b.bring_drive.unwrap(), ["sh", "up.sh"]);
@@ -302,15 +377,15 @@ mod tests {
 
     #[test]
     fn a_full_file_reads_whole() {
-        let s = parse(FULL, "", &no_env).unwrap();
+        let s = parse(&FULL, "", &no_env).unwrap();
         assert_eq!((s.target.as_str(), s.budget_s, s.floor_disk_mb, s.cache, s.evict_root.as_deref()), ("R:\\cargo-target\\p", 40, 2048, None, Some("R:\\cargo-target")));
     }
 
     #[test]
     fn missing_unknown_repeated_or_malformed_keys_are_refused() {
         assert!(parse(&FULL.replace("budget-s 40\n", ""), "", &no_env).unwrap_err().contains("\"budget-s\" missing"));
-        assert!(parse(&format!("{FULL}jobs 4\n"), "", &no_env).unwrap_err().contains("unknown key"));
-        assert!(parse(&format!("{FULL}name q\n"), "", &no_env).unwrap_err().contains("twice"));
+        assert!(parse(&format!("{}jobs 4\n", *FULL), "", &no_env).unwrap_err().contains("unknown key"));
+        assert!(parse(&format!("{}name q\n", *FULL), "", &no_env).unwrap_err().contains("twice"));
         assert!(parse(&FULL.replace("budget-s 40", "budget-s forty"), "", &no_env).unwrap_err().contains("whole number"));
         assert!(parse(&FULL.replace("budget-s 40", "budget-s"), "", &no_env).unwrap_err().contains("no value"));
     }
@@ -318,9 +393,9 @@ mod tests {
     #[test]
     fn the_environment_overrides_one_key_for_one_run() {
         let env = |k: &str| (k == "FORGE_TARGET").then(|| "R:\\other".to_string());
-        assert_eq!(parse(FULL, "", &env).unwrap().target, "R:\\other");
+        assert_eq!(parse(&FULL, "", &env).unwrap().target, "R:\\other");
         let env = |k: &str| (k == "FORGE_BUDGET_S").then(|| "90".to_string());
-        assert_eq!(parse(FULL, "", &env).unwrap().budget_s, 90);
+        assert_eq!(parse(&FULL, "", &env).unwrap().budget_s, 90);
     }
 
     #[test]
@@ -348,7 +423,7 @@ mod tests {
 
     #[test]
     fn the_machine_file_places_every_project_and_the_project_wins() {
-        let machine = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root R:\\cargo-target\nbudget-s 40\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\npark none\npark-max-mb 0\n";
+        let machine = &fill_machine(MACHINE).unwrap().0;
         let s = parse("name abc\nworkdir rs\nbudget-s 90\n", machine, &no_env).unwrap();
         assert_eq!((s.target.as_str(), s.workdir.as_str(), s.budget_s), ("R:\\cargo-target\\abc", "rs", 90));
         assert!(parse("name a/b\nworkdir .\n", machine, &no_env).unwrap_err().contains("names a folder"));

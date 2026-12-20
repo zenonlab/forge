@@ -20,11 +20,13 @@ fn scratch(tag: &str) -> PathBuf {
 
 fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
     let text = format!(
-        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root none\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\npark none\npark-max-mb 0\n",
+        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\npriority 1\n",
         project(lock),
         target.display(),
         dir.join("tmp").display()
     );
+    // Every optional key comes OFF from forge's one list, never a copy here.
+    let text = forge_config::fill_machine(&text).unwrap().0;
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     for e in extra.lines() {
         let key = e.split_whitespace().next().unwrap();
@@ -230,10 +232,10 @@ fn evict_idle_gives_room_back_with_no_build_and_never_touches_a_held_directory()
     }
     let machine = |floor: &str| {
         let text = format!(
-            "target {}/{{name}}\ntemp {}\nlock {}\nbudget-s 40\nfloor-disk-mb {floor}\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root {}\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\npark none\npark-max-mb 0\n",
+            "target {}/{{name}}\ntemp {}\nlock {}\nbudget-s 40\nfloor-disk-mb {floor}\nfloor-ram-mb 0\nfloor-commit-mb 0\npriority 1\nevict-root {}\n",
             root.display(), d.join("tmp").display(), lock_name("evict-idle"), root.display()
         );
-        std::fs::write(d.join("machine.conf"), text).unwrap();
+        std::fs::write(d.join("machine.conf"), forge_config::fill_machine(&text).unwrap().0).unwrap();
     };
     let run = || bare(&d).arg("--evict-idle").env("FORGE_MACHINE_CONF", d.join("machine.conf")).output().unwrap();
     machine("0");
@@ -269,10 +271,20 @@ fn an_evicted_build_directory_is_parked_and_comes_back_at_the_next_build() {
     std::fs::write(dir.join("debug/deps/a.rlib"), vec![1u8; 1 << 20]).unwrap();
     std::fs::write(dir.join("debug/incremental/x"), [2u8; 10]).unwrap();
     let text = format!(
-        "target {}/{{name}}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\nceiling-mb none\ncache none\nevict-root {}\nrunner none\nmake-room none\nbring-drive none\nlinux none\nceiling-exit none\nram-target no\npriority 1\nneeds none\npark {}\npark-max-mb 100\n",
+        "target {}/{{name}}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\npriority 1\nevict-root {}\npark {}\npark-max-mb 100\n",
         root.display(), d.join("tmp").display(), root.display(), park.display()
     );
-    std::fs::write(d.join("machine.conf"), text).unwrap();
+    // The file is completed by the binary itself (`--fill-machine`), as `--install` and the installers do.
+    std::fs::write(d.join("machine.conf"), &text).unwrap();
+    let o = bare(&d).arg("--fill-machine").arg(d.join("machine.conf")).output().unwrap();
+    let filled = std::fs::read_to_string(d.join("machine.conf")).unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert!(filled.starts_with(&text) && filled.contains("\ncache none\n") && !filled.contains("park none"), "completed wrong: {filled}");
+    let again = bare(&d).arg("--fill-machine").arg(d.join("machine.conf")).output().unwrap();
+    assert!(String::from_utf8_lossy(&again.stdout).contains("every key written"), "completed twice");
+    std::fs::write(d.join("bad.conf"), "temp x\n").unwrap();
+    let bad = bare(&d).arg("--fill-machine").arg(d.join("bad.conf")).output().unwrap();
+    assert!(bad.status.code() == Some(4) && said(&bad).contains("target, lock, budget-s"), "{}", said(&bad));
     let o = bare(&d).args(["--evict-idle", "all"]).env("FORGE_MACHINE_CONF", d.join("machine.conf")).output().unwrap();
     let s = said(&o);
     assert_eq!(o.status.code(), Some(0), "{s}");

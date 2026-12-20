@@ -238,6 +238,15 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       slowness was transient, so read the CI in parallel with the gates (the only gain in our hands). Test: a
       slow fake `gh` does not add to the gates' time.
 
+## 6. Park follow-ups (F6e, 2026-12-20)
+- A build directory lost WITHOUT an eviction (machine shutdown empties the RAM disk) is not parked: the
+  Windows service's PRESHUTDOWN and a Linux unit stopped at shutdown run `forge --evict-idle all` first, so
+  every directory is parked before the drive goes (measured: 198 MB parked in 258 ms).
+- A `.forge-part` left in the park by a park killed mid-copy is never deleted while its project stays parked:
+  the park listing skips it. Delete leftovers in `sync_tree` (the plan sees them as absent from the source).
+- Linux cross-user ownership (root evictor, user's build) proven only by reading: run the root timer once
+  on a native machine and see the user's build restore and rewrite its park.
+
 ## Known, not proven (outside this finish line)
 - C++ builds (neurocore compiler.ps1, MSVC code page, sd.cpp, llama.cpp): same door later, not forge v1.
 - Seen once (06/12, native Arch proof machine): a one-piece touch recompiled 22 crates (i18n, xdg, leaf
