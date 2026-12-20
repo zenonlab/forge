@@ -191,6 +191,19 @@ pub fn tree_mb(target: &Path) -> u64 {
     tree_bytes(target, &|_| false) / (1024 * 1024)
 }
 
+/// The last successful build of a project: its key (`forge_decide::build_key`) and the newest source time at its
+/// start, kept beside its need (`<project>.last`, one line `<ms>\t<key>`): what the next build compares its rebuilt
+/// units against.
+pub fn read_last_build(project: &str) -> Option<(String, u128)> {
+    let t = std::fs::read_to_string(need_file(&format!("{project}.last"))).ok()?;
+    let (ms, key) = t.trim_end().split_once('\t')?;
+    Some((key.to_string(), ms.parse().ok()?))
+}
+
+pub fn write_last_build(project: &str, key: &str, newest_ms: u128) {
+    write_shared(&need_file(&format!("{project}.last")), &format!("{newest_ms}\t{key}\n"));
+}
+
 /// The room a project's in-ceiling RAM disk had left after its last successful build (runner's
 /// `ram-disk-free-mb`), kept beside its need. The LATEST value, never a maximum: it is a bound, not a need.
 pub fn read_disk_free(project: &str) -> Option<u64> {

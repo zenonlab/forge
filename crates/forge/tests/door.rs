@@ -60,8 +60,61 @@ fn project(lock: &str) -> &str {
     lock.rsplit('\\').next().unwrap()
 }
 
-fn lock_name(tag: &str) -> String {
-    format!("{}forge-door-{}-{tag}", if cfg!(windows) { "Local\\" } else { "" }, std::process::id())
+/// A test's lock name, which is also its project's name. When the test ends, every state file forge wrote for THIS
+/// project (need, growth, free room, crowded mark…) is removed: 2026-12-20, 18 files of past runs lay in the shared
+/// temp folder, one set per run, never capped. Only this project's own files, named by it: never another run's.
+struct TestLock(String);
+
+impl std::ops::Deref for TestLock {
+    type Target = String;
+    fn deref(&self) -> &String {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for TestLock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Drop for TestLock {
+    fn drop(&mut self) {
+        let need = forge_os::need_file(project(&self.0));
+        let (Some(dir), Some(stem)) = (need.parent(), need.file_name().map(|n| n.to_string_lossy().into_owned())) else { return };
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if own_state_file(&e.file_name().to_string_lossy(), &stem) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+/// A state file of the project named `stem`: the need itself, or a sibling forge names `<project>.<what>` (written
+/// `_<what>`). Never a prefix alone: tags `evict` and `evict-idle`, `wait` and `waits` run side by side.
+fn own_state_file(name: &str, stem: &str) -> bool {
+    name == stem || name.strip_prefix(stem).is_some_and(|rest| rest.starts_with('_'))
+}
+
+fn lock_name(tag: &str) -> TestLock {
+    TestLock(format!("{}forge-door-{}-{tag}", if cfg!(windows) { "Local\\" } else { "" }, std::process::id()))
+}
+
+/// A finished test leaves none of its state files behind. Red with the `Drop` of `TestLock` removed.
+#[test]
+fn a_test_project_leaves_no_state_file_behind() {
+    let need = {
+        let lock = lock_name("leftover");
+        let need = forge_os::need_file(project(&lock));
+        std::fs::write(&need, "1\n").unwrap();
+        std::fs::write(need.with_file_name(format!("{}_growth", need.file_name().unwrap().to_string_lossy())), "1\n").unwrap();
+        need
+    };
+    let stem = need.file_name().unwrap().to_string_lossy().into_owned();
+    let left: Vec<_> = std::fs::read_dir(need.parent().unwrap()).unwrap().flatten().filter(|e| own_state_file(&e.file_name().to_string_lossy(), &stem)).collect();
+    assert!(!own_state_file("forge-need-forge-door-1-evict-idle", "forge-need-forge-door-1-evict"), "another test's tag starting the same is never touched");
+    assert!(!own_state_file("forge-need-forge-door-1-waits", "forge-need-forge-door-1-wait"));
+    assert!(left.is_empty(), "left behind: {:?}", left.iter().map(|e| e.file_name()).collect::<Vec<_>>());
 }
 
 /// `forge --install`: the new binary lands, the installed one goes aside, every old copy goes away,
@@ -704,7 +757,7 @@ fn the_runner_replaces_cargo_and_is_told_the_lock_is_held() {
     let o = forge(&d, &["FORGE_LOCK_HELD"], &[]);
     let out = String::from_utf8_lossy(&o.stdout);
     assert_eq!(o.status.code(), Some(0), "{}{out}", said(&o));
-    assert!(out.contains(&lock), "the runner must see the lock its parent holds: {out}");
+    assert!(out.contains(lock.as_str()), "the runner must see the lock its parent holds: {out}");
     if cfg!(windows) {
         let o = forge(&d, &["WSLENV"], &[]);
         let out = String::from_utf8_lossy(&o.stdout);

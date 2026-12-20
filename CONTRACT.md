@@ -163,3 +163,9 @@ changing its clause in the same commit.
   `door::an_evicted_build_directory_is_parked_and_comes_back_at_the_next_build` (the CLI completes a file).
 - F6e (addition). Before a whole machine stops (Windows service stop or shutdown, Linux shutdown), its caller runs
   `forge --evict-idle all`: every idle directory is parked before the RAM disk goes.
+- F19. Every successful build ends with `rebuilt: <profile> N of M units` (or `rebuilt: nothing`), read from cargo's
+  fingerprints, and compares itself with the project's last successful build (`<project>.last`: its key and the
+  newest source at its start). Units rebuilt with no newer source are said and journaled: `REBUILT WITHOUT A
+  CHANGE` with the same key (`forge_decide::build_key`: verb, packages, features, profile, target; `test` and
+  `build --tests` alike), `rebuilt without a source change … arguments moved from … to …` otherwise. Tests:
+  `a_build_key_keeps_what_decides_the_units_and_nothing_else`, `a_rebuild_with_no_newer_source_is_said_with_its_cause`.

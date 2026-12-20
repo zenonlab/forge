@@ -934,6 +934,87 @@ pub fn rebuilt_line(units: &[(String, usize, usize)]) -> String {
     format!("rebuilt: {} units", named.join(", "))
 }
 
+/// What decides the units cargo compiles, from a build's arguments: the verb (`test` and `build --tests` compile the
+/// same units: « tests »), the packages (sorted), features, profile and target. Never the output flags (`-q`) nor a
+/// test filter. Two builds with the same key and no newer source must rebuild nothing.
+pub fn build_key(args: &[String]) -> String {
+    let mut verb = args.first().map_or("", String::as_str).to_string();
+    let (mut packages, mut rest) = (Vec::new(), Vec::new());
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let value = args.get(i + 1).cloned().unwrap_or_default();
+        match a {
+            "--" => break,
+            "-p" | "--package" => {
+                packages.push(value);
+                i += 1;
+            }
+            "--features" | "-F" | "--profile" | "--target" => {
+                rest.push(format!("{a} {value}"));
+                i += 1;
+            }
+            "--tests" if verb == "build" => verb = "test".into(),
+            "--release" | "--workspace" | "--all" | "--all-features" | "--no-default-features" | "--lib" | "--bins" | "--all-targets" | "--tests" => rest.push(a.to_string()),
+            _ => {}
+        }
+        i += 1;
+    }
+    if verb == "test" {
+        verb = "tests".into();
+    }
+    packages.sort();
+    packages.dedup();
+    rest.sort();
+    let p = packages.iter().map(|x| format!("-p {x}")).collect::<Vec<_>>();
+    [vec![verb], p, rest].concat().join(" ")
+}
+
+/// A build that rebuilt units although no source is newer than at the last build's start (operator 2026-12-20:
+/// « prove we lose no time, and that it never comes back »). `prev` = the last build's key and newest source time.
+/// Same key: something outside the sources changed (environment, toolchain, flags): an alarm. Another key: the
+/// arguments moved (a different `-p` set unifies features differently and recompiles): said with both.
+pub fn rebuild_without_change(prev: Option<(&str, u128)>, key: &str, newest: u128, rebuilt: usize) -> Option<String> {
+    let (was, at) = prev?;
+    if rebuilt == 0 || newest > at {
+        return None;
+    }
+    Some(if was == key {
+        format!("REBUILT WITHOUT A CHANGE: {rebuilt} unit(s) with no newer source and the same arguments (`{key}`): something outside the sources changed (environment, toolchain, flags)")
+    } else {
+        format!("rebuilt without a source change: {rebuilt} unit(s) because the arguments moved from `{was}` to `{key}` (build and test with the same -p set, features and profile)")
+    })
+}
+
+#[cfg(test)]
+mod waste_tests {
+    use super::*;
+
+    fn a(s: &str) -> Vec<String> {
+        s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn a_build_key_keeps_what_decides_the_units_and_nothing_else() {
+        assert_eq!(build_key(&a("build --tests -q -p b -p a")), build_key(&a("test -p a -p b one_test")), "same units: a test run after its build");
+        assert_eq!(build_key(&a("test -q -p a -- --nocapture")), "tests -p a");
+        assert_ne!(build_key(&a("build -p a")), build_key(&a("build --tests -p a")));
+        assert_ne!(build_key(&a("build -p a")), build_key(&a("build -p a --release")));
+        assert_ne!(build_key(&a("test -p a")), build_key(&a("test -p a -p b")), "another package set unifies features otherwise");
+        assert_eq!(build_key(&a("build --features x -p a")), "build -p a --features x");
+    }
+
+    #[test]
+    fn a_rebuild_with_no_newer_source_is_said_with_its_cause() {
+        assert_eq!(rebuild_without_change(None, "tests -p a", 5, 3), None, "no last build: nothing to compare");
+        assert_eq!(rebuild_without_change(Some(("tests -p a", 5)), "tests -p a", 5, 0), None, "nothing rebuilt");
+        assert_eq!(rebuild_without_change(Some(("tests -p a", 5)), "tests -p a", 6, 3), None, "a newer source: rebuilding is due");
+        assert!(rebuild_without_change(Some(("tests -p a", 5)), "tests -p a", 5, 3).unwrap().starts_with("REBUILT WITHOUT A CHANGE: 3 unit(s)"));
+        let moved = rebuild_without_change(Some(("tests -p a -p b", 5)), "tests -p a", 5, 2).unwrap();
+        assert!(moved.contains("`tests -p a -p b` to `tests -p a`"), "{moved}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::rebuilt_line;
@@ -1142,5 +1223,78 @@ mod gave_up_tests {
         assert_eq!(door_exit("REFUSED by the memory door: memory left 10 MB < …", words), REFUSED);
         assert_eq!(GAVE_UP, 3, "the fleet's unknown-code");
         assert!(![REFUSED, OVER_CEILING, OVER_BUDGET, CUT].contains(&GAVE_UP), "one meaning per code");
+    }
+}
+
+/// What the park writes and evicts, proven against a brute force on thousands of drawn cases (operator 2026-12-20:
+/// « never a regression on lost time »): the park never rewrites a file it already holds (lost SSD writes and a
+/// full recompile), never misses one that changed, and evicts the fewest, oldest-first. Seen red: `sync_plan`
+/// comparing the size alone (a file rewritten with the same size kept stale in the park).
+#[cfg(test)]
+mod park_brute_force_tests {
+    use super::*;
+
+    /// A fixed-seed generator (no crate): the same cases at every run.
+    struct Gen(u64);
+    impl Gen {
+        fn next(&mut self, below: u64) -> u64 {
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) % below.max(1)
+        }
+    }
+
+    /// A listing with unique paths, drawn from a small universe so both sides share paths often.
+    fn listing(g: &mut Gen) -> Vec<Listed> {
+        (0..g.next(8)).map(|i| (format!("d/f{}", i * 3 + g.next(3)), g.next(3), u128::from(g.next(3)))).fold(Vec::new(), |mut v, e| {
+            if !v.iter().any(|(p, _, _)| *p == e.0) {
+                v.push(e);
+            }
+            v
+        })
+    }
+
+    /// The oracle, written the other way round: for each file, scan the whole other side.
+    fn sync_oracle(from: &[Listed], to: &[Listed]) -> (Vec<String>, Vec<String>) {
+        let copy = from.iter().filter(|f| !to.iter().any(|t| t == *f)).map(|f| f.0.clone()).collect();
+        let delete = to.iter().filter(|t| !from.iter().any(|f| f.0 == t.0)).map(|t| t.0.clone()).collect();
+        (copy, delete)
+    }
+
+    #[test]
+    fn the_park_writes_exactly_what_differs_on_twenty_thousand_drawn_cases() {
+        let mut g = Gen(20_261_220);
+        let (mut none, mut some) = (0, 0);
+        for _ in 0..20_000 {
+            let (from, to) = (listing(&mut g), listing(&mut g));
+            let got = sync_plan(&from, &to);
+            assert_eq!(got, sync_oracle(&from, &to), "from {from:?} to {to:?}");
+            if got.0.is_empty() { none += 1 } else { some += 1 }
+        }
+        assert!(none > 1_000 && some > 1_000, "both answers drawn often: {none} nothing to write, {some} something");
+    }
+
+    /// The oracle: the SMALLEST k such that removing the k oldest (never `keep`) fits the cap; all of them if none fits.
+    fn trim_oracle(parked: &[Parked], max_mb: u64, keep: &str) -> Vec<String> {
+        let mut order: Vec<&Parked> = parked.iter().filter(|p| p.name != keep).collect();
+        order.sort_by(|a, b| (a.parked_at, &a.name).cmp(&(b.parked_at, &b.name)));
+        let total: u64 = parked.iter().map(|p| p.bytes).sum();
+        let cap = max_mb * 1024 * 1024;
+        (0..=order.len())
+            .find(|&k| total - order[..k].iter().map(|p| p.bytes).sum::<u64>() <= cap)
+            .map_or_else(|| order.iter().map(|p| p.name.clone()).collect(), |k| order[..k].iter().map(|p| p.name.clone()).collect())
+    }
+
+    #[test]
+    fn the_park_evicts_the_fewest_oldest_first_on_twenty_thousand_drawn_cases() {
+        let mut g = Gen(1_220);
+        let (mut none, mut some) = (0, 0);
+        for _ in 0..20_000 {
+            let parked: Vec<Parked> = (0..g.next(6)).map(|i| Parked { name: format!("p{i}"), bytes: g.next(4) * 1024 * 1024, parked_at: g.next(5) }).collect();
+            let (max_mb, keep) = (g.next(10), format!("p{}", g.next(6)));
+            let got = park_trim(parked.clone(), max_mb, &keep);
+            assert_eq!(got, trim_oracle(&parked, max_mb, &keep), "{parked:?} cap {max_mb} keep {keep}");
+            if got.is_empty() { none += 1 } else { some += 1 }
+        }
+        assert!(none > 1_000 && some > 1_000, "both answers drawn often: {none} kept all, {some} evicted");
     }
 }

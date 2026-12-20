@@ -635,6 +635,11 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
     let work = base.join(&s.workdir);
     let target = PathBuf::from(&s.target);
     let temp = PathBuf::from(&s.temp);
+    // The newest source at the start: a later build that rebuilds with no newer source says why (operator 2026-12-20).
+    let ms = |m: std::io::Result<std::fs::Metadata>| m.and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis());
+    let mut newest_at_start: Option<(u128, String)> = None;
+    newest_source(&work, &ms, &mut newest_at_start);
+    let key = forge_decide::build_key(cargo_args);
     // A RAM disk not mounted (machine just started, or the OS took it away under memory exhaustion) is brought
     // back by the machine's own command (`bring-drive`), then checked again; never a build that would create
     // the folders elsewhere. WARNING: NEVER bring it back while memory is short: the OS removed it to give
@@ -1044,6 +1049,17 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 }
                 let units = forge_os::rebuilt_units(&target, build_began);
                 say(&forge_decide::rebuilt_line(&units));
+                if code == 0
+                    && let Some((newest, _)) = &newest_at_start
+                {
+                    let last = forge_os::read_last_build(&s.name);
+                    let rebuilt = units.iter().map(|u| u.1).sum();
+                    if let Some(l) = forge_decide::rebuild_without_change(last.as_ref().map(|(k, t)| (k.as_str(), *t)), &key, *newest, rebuilt) {
+                        say(&l);
+                        journal(s, &l);
+                    }
+                    forge_os::write_last_build(&s.name, &key, *newest);
+                }
                 break code;
             }
             Err(jobs) => {
