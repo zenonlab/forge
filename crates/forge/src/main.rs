@@ -392,6 +392,8 @@ fn idle(root: &Path) -> Vec<Idle> {
     let Ok(rd) = std::fs::read_dir(root) else { return Vec::new() };
     rd.flatten()
         .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        // An evicted directory keeps its marker (spec/Building.tla): nothing left in it, never listed again.
+        .filter(|e| !forge_os::only_marker(&e.path()))
         .map(|e| {
             let p = e.path();
             let last = forge_os::mtime(&p.join(STAMP)).or_else(|| forge_os::mtime(&p)).unwrap_or(0);
@@ -712,8 +714,8 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             }
         }
     }
-    if let Err(e) = std::fs::create_dir_all(&target).and_then(|_| std::fs::create_dir_all(&temp)) {
-        say(&format!("REFUSED: cannot create {} or {} ({e})", target.display(), temp.display()));
+    if let Err(e) = std::fs::create_dir_all(&target) {
+        say(&format!("REFUSED: cannot create {} ({e})", target.display()));
         return REFUSED;
     }
     // ⚠️ Held for the WHOLE build (dropped at the end of this function): no evictor deletes this directory meanwhile.
@@ -724,6 +726,12 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             return REFUSED;
         }
     };
+    // 🛑 spec/Building.tla, BuildingTempFirst.cfg: what the build needs inside its directory is created only once it
+    // HOLDS it; created before, an evictor holding the marker meanwhile deletes it (the link then fails, 05/12).
+    if let Err(e) = std::fs::create_dir_all(&temp) {
+        say(&format!("REFUSED: cannot create {} ({e})", temp.display()));
+        return REFUSED;
+    }
     forge_os::on_caller_end(caller_ended);
     let mut adm = match admission(&s.lock, Some(&s.name), s.floor_ram_mb, &target, u32::MAX) {
         Ok(a) => a,

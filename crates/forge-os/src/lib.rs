@@ -1040,12 +1040,18 @@ pub fn remove_tree_with(p: &Path, before: &mut dyn FnMut(&Path)) -> Result<Optio
         let r = if e.file_type().map(|t| t.is_dir()).unwrap_or(false) { std::fs::remove_dir_all(&q) } else { std::fs::remove_file(&q) };
         r.map_err(|e| format!("{} ({e})", q.display()))?;
     }
-    // ⚠️ The marker goes LAST, after its lock is dropped: a build that started meanwhile waits on it (`hold_building`)
-    // and finds an empty directory it rebuilds, never a directory emptied under its feet.
+    // 🛑 NE JAMAIS effacer la marque ni le dossier (spec/Building.tla, BuildingUnlink.cfg): a kernel lock belongs to
+    // the FILE the path named. A build waiting on this marker would lock a removed file, and the next evictor,
+    // creating a new marker, would lock it unopposed and empty that RUNNING build. The directory stays, empty but
+    // for its marker (`only_marker`: never listed idle again); a build that waited finds it empty and rebuilds.
     drop(held);
-    let _ = std::fs::remove_file(&marker);
-    std::fs::remove_dir(p).map_err(|e| format!("{} ({e})", p.display()))?;
     Ok(Some(n))
+}
+
+/// TRUE when `dir` holds nothing but its build marker (an evicted build directory, kept for its marker): nothing
+/// left to evict. A missing or unreadable directory is FALSE (said by whoever reads it).
+pub fn only_marker(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|rd| rd.flatten().all(|e| e.file_name() == forge_decide::BUILDING))
 }
 
 /// A build's hold on its build directory, kept for the build's whole life (dropped = released, also when forge dies:
@@ -1498,8 +1504,9 @@ mod eviction {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// A build directory whose marker a build holds is NEVER touched by an eviction; once released it goes whole.
-    /// Red on a sabotage: the lock not tried (a build's files deleted under it) or the marker kept behind.
+    /// A build directory whose marker a build holds is NEVER touched by an eviction; once released it is emptied but
+    /// for its marker, which stays (spec/Building.tla). Red on a sabotage: the lock not tried (a build's files deleted
+    /// under it), or the marker removed (a build waiting on it would lock a removed file).
     #[test]
     fn a_directory_a_build_holds_is_never_evicted_and_an_idle_one_goes_whole() {
         let d = std::env::temp_dir().join(format!("forge-evict-{}", std::process::id()));
@@ -1511,12 +1518,34 @@ mod eviction {
         assert!(d.join("debug/deps/a.rlib").exists(), "a held directory lost a file");
         drop(held);
         assert_eq!(super::remove_tree(&d), Ok(Some(1000)));
-        assert!(!d.exists(), "the marker or the directory was left behind");
-        // A directory left by a forge older than the marker (never held) is idle too, and goes whole.
+        assert!(d.join(forge_decide::BUILDING).is_file() && super::only_marker(&d), "emptied, its marker kept");
+        // A directory left by a forge older than the marker (never held) is idle too, and is emptied.
+        std::fs::remove_dir_all(&d).unwrap();
         std::fs::create_dir_all(d.join("debug")).unwrap();
         std::fs::write(d.join("debug/b.rlib"), [0u8; 10]).unwrap();
+        assert!(!super::only_marker(&d), "a directory with content is not empty");
         assert_eq!(super::remove_tree(&d), Ok(Some(10)), "a directory without a marker was not evicted");
-        assert!(!d.exists());
+        assert!(super::only_marker(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// spec/Building.tla, BuildingUnlink.cfg: the marker an evictor locked is the same FILE a build waiting on it
+    /// gets, before and after the eviction: a later evictor's try then finds it held. Sabotage: removing the marker.
+    #[test]
+    fn a_build_waiting_on_an_eviction_holds_the_marker_every_later_evictor_tries() {
+        let d = std::env::temp_dir().join(format!("forge-evict-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("debug")).unwrap();
+        std::fs::write(d.join("debug/a.rlib"), [0u8; 10]).unwrap();
+        // The build opened the marker before the evictor ran (it waits on it, here: holds it after the eviction).
+        let early = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(forge_decide::BUILDING)).unwrap();
+        assert_eq!(super::remove_tree(&d), Ok(Some(10)));
+        early.lock().unwrap();
+        std::fs::write(d.join("made-by-the-build"), b"x").unwrap();
+        assert_eq!(super::remove_tree(&d), Ok(None), "a later evictor emptied the build that had waited");
+        assert!(d.join("made-by-the-build").is_file());
+        drop(early);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
 

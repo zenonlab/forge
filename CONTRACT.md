@@ -47,9 +47,15 @@ changing its clause in the same commit.
   Tests: `forge-decide::eviction_takes_the_oldest_idle_first_and_never_the_project_itself`,
   `door::eviction_takes_idle_projects_oldest_first_then_refuses_with_4`.
 - F6b. A build holds its build directory's `.forge-building` file LOCKED (kernel file lock) for its whole
-  life. An eviction locks that file first and keeps it while deleting, the file itself last; a lock it
-  cannot take means a build is running there: nothing is deleted. Any other evictor of the machine follows
-  the same rule. Test: `forge-os::eviction::a_directory_a_build_holds_is_never_evicted_and_an_idle_one_goes_whole`.
+  life. An eviction locks that file first and keeps it while deleting; a lock it cannot take means a build
+  is running there: nothing is deleted. The file and its directory are NEVER removed (a kernel lock belongs to
+  the file: a build waiting on a removed marker would hold a lock no later evictor sees); an evicted directory
+  stays empty but for it and is never listed idle again (`forge_os::only_marker`). A build creates what it
+  needs inside its directory (its temporary folder) only once it holds the lock. Any other evictor of the
+  machine follows the same rule. Model `spec/Building.tla` (TLC: no evictor deletes a running build's files);
+  `BuildingUnlink.cfg` and `BuildingTempFirst.cfg` MUST fail. Tests:
+  `forge-os::eviction::a_directory_a_build_holds_is_never_evicted_and_an_idle_one_goes_whole`,
+  `a_build_waiting_on_an_eviction_holds_the_marker_every_later_evictor_tries`.
 - F6c. `forge --evict-idle` is the machine's ONLY evictor outside a build (Windows service, Linux timer call it):
   machine file alone (no forge.conf), floors clear = nothing touched, else idle directories oldest first,
   never `tmp`, never a held one (F6b). What it did goes to stderr, « nothing to do » to stdout. Test:

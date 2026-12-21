@@ -268,7 +268,7 @@ fn eviction_takes_idle_projects_oldest_first_then_refuses_with_4() {
     let (a, b) = (s.find("evicted idle old (3 MB)").expect(&s), s.find("evicted idle recent (1 MB)").expect(&s));
     assert!(a < b, "oldest first: {s}");
     assert!(s.contains("nothing idle left to evict"), "{s}");
-    assert!(!root.join("old").exists() && !root.join("recent").exists());
+    assert!(forge_os::only_marker(&root.join("old")) && forge_os::only_marker(&root.join("recent")), "emptied, markers kept");
     assert!(root.join("tmp").is_dir() && root.join("door").is_dir(), "tmp and the project itself are never evicted");
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -304,7 +304,7 @@ fn evict_idle_gives_room_back_with_no_build_and_never_touches_a_held_directory()
     assert_eq!(o.status.code(), Some(0), "{s}");
     assert!(s.contains("evicted idle old (1 MB)") && s.contains("kept held: a build holds it"), "{s}");
     assert!(s.contains("nothing idle left to evict"), "{s}");
-    assert!(!root.join("old").exists(), "the idle directory goes whole");
+    assert!(forge_os::only_marker(&root.join("old")), "the idle directory is emptied, its marker kept");
     assert!(root.join("held").join("blob").is_file() && root.join("tmp").join("blob").is_file(), "held and tmp untouched");
     drop(building);
     let _ = std::fs::remove_dir_all(&d);
@@ -343,7 +343,7 @@ fn an_evicted_build_directory_is_parked_and_comes_back_at_the_next_build() {
     assert_eq!(o.status.code(), Some(0), "{s}");
     assert!(s.contains(&format!("parked {name}: 1 files (1 MB) written")) && s.contains(&format!("released idle {name}")), "{s}");
     assert!(park.join(&name).join("debug/deps/a.rlib").is_file() && !park.join(&name).join("debug/incremental").exists(), "parked wrong: {s}");
-    assert!(!dir.exists(), "the build directory was not evicted after its park");
+    assert!(forge_os::only_marker(&dir), "the build directory was not evicted after its park");
     conf(&d, &dir, &lock, &format!("park {}\npark-max-mb 100", park.display()));
     let o = forge(&d, &["--version"], &[]);
     let s = said(&o);
