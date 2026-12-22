@@ -47,7 +47,7 @@ mod tests {
 
     #[test]
     fn no_source_of_forge_reads_an_end_by_hand() {
-        for (file, src) in [("lib.rs", include_str!("lib.rs")), ("main.rs", include_str!("../../forge/src/main.rs"))] {
+        for (file, src) in [("lib.rs", include_str!("lib.rs")), ("needs.rs", include_str!("needs.rs")), ("places.rs", include_str!("places.rs")), ("trees.rs", include_str!("trees.rs")), ("unix.rs", include_str!("unix.rs")), ("win.rs", include_str!("win.rs")), ("main.rs", include_str!("../../forge/src/main.rs")), ("arbiter.rs", include_str!("../../forge/src/arbiter.rs")), ("evict.rs", include_str!("../../forge/src/evict.rs")), ("install.rs", include_str!("../../forge/src/install.rs")), ("project.rs", include_str!("../../forge/src/project.rs"))] {
             assert!(!src.contains(".code().unwrap_or("), "{file}: an end read by hand hides a signal: go through forge_os::ended");
         }
     }

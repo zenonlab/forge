@@ -10,8 +10,17 @@
 //! This file only assembles: decisions in forge-decide, OS knowledge in forge-os, settings in forge-config.
 #![forbid(unsafe_code)]
 
+mod arbiter;
+mod evict;
+mod install;
+mod project;
+
+use arbiter::{Admitted, admission, door_wait, hold_directory};
+use evict::{evict_idle, evict_until_clear, floors, idle, make_room, make_room_while};
 use forge_config::Settings;
 use forge_decide::{CUT, Floors, Idle, OVER_BUDGET, OVER_CEILING, REFUSED, STAMP, CACHE_MARK};
+use install::{fill_machine_file, install};
+use project::{cache_fingerprint, hold_lock, journal, load, machine_file, newest_source, status};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -45,632 +54,6 @@ fn caller_ended() {
 
 fn say(s: &str) {
     eprintln!("forge: {s}");
-}
-
-/// The newest Rust source of the project under `dir` (`.rs`, `Cargo.toml`, `Cargo.lock`), hidden folders and
-/// `target` skipped: what a release build must be younger than (`forge_decide::stale_install`).
-fn newest_source(dir: &Path, ms: &dyn Fn(std::io::Result<std::fs::Metadata>) -> Option<u128>, newest: &mut Option<(u128, String)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let path = e.path();
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
-            if !name.starts_with('.') && name != "target" {
-                newest_source(&path, ms, newest);
-            }
-        } else if name.ends_with(".rs") || name == "Cargo.toml" || name == "Cargo.lock" {
-            if let Some(t) = ms(e.metadata()) {
-                if newest.as_ref().is_none_or(|(n, _)| t > *n) {
-                    *newest = Some((t, path.display().to_string()));
-                }
-            }
-        }
-    }
-}
-
-/// `forge --fill-machine <file>`: completes a machine file with the off value of every optional key it lacks
-/// (`forge_config::fill_machine`, the ONE list), says which, refuses by name a missing required key. Written
-/// whole aside then renamed: the RAM disk's service reads this file every minute, never a half-written one.
-fn fill_machine_file(p: &Path) -> i32 {
-    let text = match std::fs::read_to_string(p) {
-        Ok(t) => t,
-        Err(e) => {
-            say(&format!("--fill-machine: {} unreadable: {e}", p.display()));
-            return REFUSED;
-        }
-    };
-    let (out, added) = match forge_config::fill_machine(&text) {
-        Ok(x) => x,
-        Err(e) => {
-            say(&format!("--fill-machine: {}: {e}", p.display()));
-            return REFUSED;
-        }
-    };
-    if added.is_empty() {
-        println!("{}: every key written", p.display());
-        return 0;
-    }
-    let part = p.with_extension("conf.forge-part");
-    if let Err(e) = std::fs::write(&part, out).and_then(|()| std::fs::rename(&part, p)) {
-        say(&format!("--fill-machine: {} not written: {e}", p.display()));
-        return REFUSED;
-    }
-    say(&format!("{}: {} added, each off", p.display(), added.join(", ")));
-    0
-}
-
-/// `forge --install <binary> <folder>`: copies `<target>/release/<binary>` (exe suffix of this OS) into
-/// `<folder>`, the installed one renamed aside first, then removes EVERY old copy the OS lets go of and
-/// says which it kept (held by a running process). Born 2026-12-10: 7 copies piled up in a release folder,
-/// each install was a hand rename. WARNING: never overwrite in place (Windows refuses a running exe).
-fn install(s: &Settings, binary: &str, folder: &Path) -> i32 {
-    let file = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
-    let built = Path::new(&s.target).join("release").join(&file);
-    if !built.is_file() {
-        say(&format!("--install: {} not built (forge build --release first)", built.display()));
-        return REFUSED;
-    }
-    if !folder.is_dir() {
-        say(&format!("--install: no folder {}", folder.display()));
-        return REFUSED;
-    }
-    let ms = |m: std::io::Result<std::fs::Metadata>| m.and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis());
-    let mut newest: Option<(u128, String)> = None;
-    newest_source(Path::new("."), &ms, &mut newest);
-    if let Some(why) = forge_decide::stale_install(ms(std::fs::metadata(&built)).unwrap_or(0), newest.as_ref().map(|(t, p)| (*t, p.as_str()))) {
-        say(&format!("--install: {why}"));
-        return REFUSED;
-    }
-    let dest = folder.join(&file);
-    if dest.exists() {
-        let tag = format!("{}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), std::process::id());
-        if let Err(e) = std::fs::rename(&dest, folder.join(forge_decide::aside_name(&file, &tag))) {
-            say(&format!("--install: {} not renamed aside: {e}", dest.display()));
-            return REFUSED;
-        }
-    }
-    if let Err(e) = std::fs::copy(&built, &dest) {
-        say(&format!("--install: copy to {} failed: {e}", dest.display()));
-        return REFUSED;
-    }
-    // ⚠️ The machine file beside the binary is completed BY THE BINARY JUST INSTALLED (it knows its own keys,
-    // the forge running this install may be older): binary and file change together, never one without the other.
-    let machine = folder.join(MACHINE_FILE);
-    if binary == "forge" && machine.is_file() {
-        match std::process::Command::new(&dest).arg("--fill-machine").arg(&machine).status() {
-            Ok(st) if st.success() => {}
-            other => {
-                say(&format!("--install: {} installed, but {} not completed ({other:?}): every build would be refused", dest.display(), machine.display()));
-                return REFUSED;
-            }
-        }
-    }
-    let names: Vec<String> = std::fs::read_dir(folder)
-        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
-        .unwrap_or_default();
-    let (mut removed, mut kept) = (0, Vec::new());
-    for old in forge_decide::old_copies(&file, &names) {
-        match std::fs::remove_file(folder.join(&old)) {
-            Ok(()) => removed += 1,
-            Err(e) => kept.push(format!("{old} ({e})")),
-        }
-    }
-    println!("forge: installed {}; {removed} old cop(ies) removed", dest.display());
-    if !kept.is_empty() {
-        println!("forge: kept, still held: {}", kept.join(", "));
-    }
-    refresh_mirrors(folder, &file, &dest)
-}
-
-/// Every mirror declared beside the install (`forge_decide::MIRRORS_FILE`) that keeps `file` ends with the same bytes
-/// as `dest`: refreshed by its own command when it differs, checked again after. 2026-12-20: the service's protected
-/// copy of forge stayed stale until a hand-run reinstall; its event log said so and nobody read it.
-/// WARNING: never skip the check after the refresh (a refresh that fails quietly is the same silence).
-fn refresh_mirrors(folder: &Path, file: &str, dest: &Path) -> i32 {
-    let listed = folder.join(forge_decide::MIRRORS_FILE);
-    let Ok(text) = std::fs::read_to_string(&listed) else { return 0 };
-    let mirrors = match forge_decide::parse_mirrors(&text) {
-        Ok(m) => m,
-        Err(e) => {
-            say(&format!("--install: {e} ({})", listed.display()));
-            return REFUSED;
-        }
-    };
-    let mine = std::fs::read(dest).unwrap_or_default();
-    for m in mirrors {
-        let copy = Path::new(&m.folder).join(file);
-        let same = || std::fs::read(&copy).is_ok_and(|b| b == mine);
-        let mut refreshed = false;
-        while let Some(run) = forge_decide::mirror_step(copy.is_file(), same(), refreshed) {
-            if !run {
-                say(&format!("--install: MIRROR STALE: {} differs from {} after its refresh ({})", copy.display(), dest.display(), listed.display()));
-                return REFUSED;
-            }
-            println!("forge: refreshing the mirror {} ({} {})", copy.display(), m.program, m.args.join(" "));
-            let st = std::process::Command::new(&m.program).args(&m.args).stdin(std::process::Stdio::null()).status();
-            if !st.as_ref().is_ok_and(|s| s.success()) {
-                say(&format!("--install: the refresh of {} failed ({st:?})", copy.display()));
-            }
-            refreshed = true;
-        }
-    }
-    0
-}
-
-fn find_conf(start: &Path) -> Option<PathBuf> {
-    start.ancestors().map(|d| d.join("forge.conf")).find(|p| p.is_file())
-}
-
-/// The machine file's text, or `(empty, Some(where it was looked for))` when absent.
-fn machine_file() -> Result<(String, Option<String>), String> {
-    let machine_path = std::env::var_os("FORGE_MACHINE_CONF").map(PathBuf::from).or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(MACHINE_FILE))));
-    Ok(match &machine_path {
-        Some(p) if p.is_file() => (std::fs::read_to_string(p).map_err(|e| format!("REFUSED: {} unreadable ({e})", p.display()))?, None),
-        p => (String::new(), Some(p.as_ref().map_or_else(|| MACHINE_FILE.to_string(), |p| p.display().to_string()))),
-    })
-}
-
-/// `forge --hold-lock`: takes the machine lock (waiting for it), prints `HELD <jobs>`, keeps it until its standard
-/// input closes, then releases it. For a build forge does not start itself: WSL's cargo wrapper
-/// (tools/wsl-cargo-lock.sh) runs it as a coprocess, so the lock dies with the wrapper, even killed.
-/// ⚠️ LOCK HANDED DOWN: when FORGE_LOCK_HELD names this lock, a forge up the tree holds it for this build;
-/// waiting would DEADLOCK on our own parent. The claim is believed only while the lock is really held: a
-/// free lock means a stale claim, and it is taken as usual. Prints `HELD (by forge)` then.
-fn hold_lock() -> i32 {
-    let (machine, absent) = match machine_file() {
-        Ok(m) => m,
-        Err(e) => {
-            say(&e);
-            return REFUSED;
-        }
-    };
-    if let Some(p) = absent {
-        say(&format!("REFUSED: no machine file: write {p} (README, Settings) or set FORGE_MACHINE_CONF"));
-        return REFUSED;
-    }
-    let name = match forge_config::machine_lock(&machine, &|k| std::env::var(k).ok()) {
-        Ok(n) => n,
-        Err(e) => {
-            say(&e);
-            return REFUSED;
-        }
-    };
-    // A claim is believed ONLY when it names a place of this lock that is really held (a forge parent).
-    let claimed = std::env::var(LOCK_HELD).is_ok_and(|v| v.strip_prefix(name.as_str()).and_then(|r| r.strip_prefix("-slot-")).is_some_and(|i| i.parse::<usize>().is_ok()) && matches!(forge_os::try_lock(&v), Ok(None)));
-    let place = if claimed {
-        None
-    } else {
-        // A cargo forge did not start: its need is unknown, so it runs ALONE (never beside another build).
-        match admission(&name, None, 0, Path::new("."), u32::MAX) {
-            Ok(a) => Some(a),
-            Err(e) => {
-                say(&e);
-                return forge_decide::door_exit(&e, forge_os::GAVE_UP);
-            }
-        }
-    };
-    // `HELD <jobs>`: the jobs the ARBITER gives this cargo (the wrapper runs it with them, never a number fixed
-    // at install). `HELD (by forge)`: the forge up the tree already handed its CARGO_BUILD_JOBS down.
-    match &place {
-        Some(a) => println!("HELD {}", a.jobs),
-        None => println!("HELD (by forge)"),
-    }
-    use std::io::{Read, Write};
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stdin().read_to_end(&mut Vec::new());
-    drop(place);
-    0
-}
-
-/// A build admitted by the arbiter: its place (released when dropped or at death), its cargo jobs, RAM
-/// available when it started, and whether it started alone.
-struct Admitted {
-    place: forge_os::Place,
-    jobs: u32,
-    start_ram: Option<u64>,
-    alone: bool,
-    /// The memory ceiling asked of the door, (min, max) MB (forge_decide::ceiling).
-    ceiling: (u64, u64),
-    /// What the arbiter reserved for it (MB): written back on its place once the door admits it (`door_wait`).
-    reserved: u64,
-}
-
-/// THE TRINITY, rule 3 (2026-12-20): the ONE way a build waits at the memory door. While it waits its place reserves
-/// NOTHING, so a build that fits starts beside it (paid 2026-12-07, 12-19, 12-20: a waiting build kept up to 5 590 MB
-/// reserved 18 min, 45 min, 39 min, every other build waited behind it with no cargo running). Once admitted, three
-/// earlier decisions are kept, each by name (read from their commits before this change):
-/// - 18bb2c0 « the youngest gives way »: `started` becomes the moment it really starts, never when it queued;
-/// - 12/12 crowded need: `alone` is read AGAIN, so a build that others joined while it waited measures « crowded »
-///   (provisional), never a false lone need written as a floor;
-/// - 18bb2c0 `still_reserved`: its reservation and the RAM left are written back as of now.
-/// ⚠️ NEVER call `forge_os::start` with `wait: true` anywhere else (test `a_build_waits_at_the_door_only_through_door_wait`).
-#[allow(clippy::too_many_arguments)]
-fn door_wait(s: &Settings, adm: &mut Admitted, job: &str, beside: u64, needs: &[&str], program: &str, args: &[String], work: &Path, env: &[(&str, String)], wsl_unit: Option<&str>, waited: &mut Duration) -> Result<(std::process::Child, forge_os::TreeGuard), String> {
-    adm.place.reserve(&s.lock, 0, 0, adm.jobs);
-    let at_door = Instant::now();
-    let r = forge_os::start(job, adm.ceiling, beside, s.priority, true, adm.jobs, needs, program, args, work, env, wsl_unit);
-    *waited += at_door.elapsed();
-    let ram = forge_os::memory_left(forge_os::reading(work));
-    adm.place.started = forge_os::now_ms();
-    adm.place.reserve(&s.lock, adm.reserved, ram.unwrap_or(0), adm.jobs);
-    adm.start_ram = ram;
-    adm.alone = forge_os::running(&s.lock, Some(adm.place.index)).is_empty();
-    r
-}
-
-/// What the running builds reserved and have not taken yet (MB): each is deemed to have taken what RAM fell
-/// since it started (an estimate; the pressure watch corrects any error by making the youngest give way).
-fn still_reserved(run: &[forge_os::Running], ram: u64) -> u64 {
-    run.iter().map(|r| r.reserved_mb.saturating_sub(r.start_ram_mb.saturating_sub(ram))).sum()
-}
-
-/// The ONE arbiter of the machine: under the machine lock (held only for the decision, a few ms), reads RAM
-/// available and the running builds, and admits this build with as many jobs as fit (`cap` at most), or
-/// waits for the OLDEST running build to end: the kernel wakes the waiter, never a timer.
-/// ⚠️ NEVER decide outside the machine lock: two builds reading the same free RAM would both take it.
-fn admission(lock: &str, project: Option<&str>, reserve_mb: u64, dir: &Path, cap: u32) -> Result<Admitted, String> {
-    let cores = u32::try_from(forge_os::places()).unwrap_or(u32::MAX);
-    let mut told = false;
-    let mut declared: Option<forge_os::admit::Waiting> = None;
-    // THE TRINITY, rule 3: this wait has the machine's ONE limit (the door's `wait-limit-s`), never its own.
-    let (began, limit_s) = (Instant::now(), forge_os::wait_limit_s());
-    loop {
-        let arbiter = forge_os::lock(lock)?;
-        let ram = forge_os::memory_left(forge_os::reading(dir));
-        let run = forge_os::running(lock, None);
-        let need = ram.and(project.and_then(forge_os::need_now));
-        let room = ram.map_or(0, |r| forge_decide::room(r, reserve_mb, still_reserved(&run, r), forge_os::door_promised_mb()));
-        if let forge_decide::Admit::Start { jobs } = forge_decide::admit(room, run.len(), need, cores) {
-            let jobs = jobs.min(cap.max(1));
-            // Unmeasured: it reserves ALL the room (nothing starts beside it until it is measured).
-            let reserved = need.map_or(room, |n| n.reserve(jobs));
-            if let Some(place) = forge_os::take_place(lock, reserved, ram.unwrap_or(0), jobs)? {
-                drop(arbiter);
-                return Ok(Admitted { place, jobs, start_ram: ram, alone: run.is_empty(), ceiling: forge_decide::ceiling(need, reserved, room), reserved });
-            }
-        }
-        drop(arbiter);
-        let Some(oldest) = run.iter().min_by_key(|r| r.started).map(|r| r.index) else { continue };
-        if !told {
-            // 🛑 This wait is declared in the caller's wait report (admit's ONE writer, closed when this function
-            // returns): a bench takes it off its limit (2026-12-20: a bench step cut at 60 s, its build green).
-            declared.get_or_insert_with(|| forge_os::admit::waiting("arbiter"));
-            say(&format!("waiting for room: {} build(s) running, {room} MB free beside them, this build needs {}", run.len(), need.map_or("an unmeasured amount".into(), |n| format!("{} MB a job, {} MB at most", n.per_job_mb, n.whole_mb))));
-            told = true;
-        }
-        // ⚠️ NEVER `wait_place` here (no limit): the waiter gives up, holding nothing (no place taken yet).
-        let left = Duration::from_millis(forge_os::until_limit_ms(limit_s, began.elapsed().as_millis()));
-        if left.is_zero() || !forge_os::wait_place_within(lock, oldest, left)? {
-            return Err(format!("{}{} s of waiting for room (wait-limit-s: never an endless wait): {} build(s) running, {room} MB free beside them", forge_os::GAVE_UP, began.elapsed().as_secs(), run.len()));
-        }
-    }
-}
-
-fn load(args: &mut Vec<String>) -> Result<(PathBuf, Settings), String> {
-    let conf = match args.iter().position(|a| a == "--conf") {
-        Some(i) if i + 1 < args.len() => {
-            let p = PathBuf::from(args.remove(i + 1));
-            args.remove(i);
-            p
-        }
-        Some(_) => return Err("REFUSED: --conf needs a file".into()),
-        None => {
-            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-            find_conf(&cwd).ok_or_else(|| format!("REFUSED: no forge.conf in {} or above", cwd.display()))?
-        }
-    };
-    let text = std::fs::read_to_string(&conf).map_err(|e| format!("REFUSED: {} unreadable ({e})", conf.display()))?;
-    // The machine file: FORGE_MACHINE_CONF, else beside the forge executable. Absent = the project carries
-    // every key itself (a machine without one is legal; a project then refuses on the first key it lacks).
-    let (machine, absent) = machine_file()?;
-    // ⚠️ A refusal on a missing key MUST name the absent machine file: on a new machine that file is the
-    // real cause, and "forge.conf lacks ceiling-mb" alone sends the reader to the wrong file.
-    let tell = |e: String| match &absent {
-        Some(p) => format!("{e} [no machine file: write {p} (keys: README, Settings) or set FORGE_MACHINE_CONF]"),
-        None => e,
-    };
-    let s = forge_config::parse(&text, &machine, &|k| std::env::var(k).ok()).map_err(tell)?;
-    // ⚠️ A linked git worktree (its `.git` is a FILE) builds under its own name, never its main checkout's
-    // (forge_config::worktree_name says why). The env name, when set, wins as for every key.
-    let git_entry = |a: &Path| { let g = a.join(".git"); g.exists().then(|| g.is_file()) };
-    let linked = conf.parent().and_then(|d| forge_config::linked_worktree(d, &git_entry));
-    let s = match forge_config::checkout_name(&s.name, linked.as_deref(), std::env::var("FORGE_NAME").ok().as_deref()) {
-        Some(own) => {
-            forge_config::parse_named(&text, &machine, &|k| std::env::var(k).ok(), &own).map_err(tell)?
-        }
-        None => s,
-    };
-    Ok((conf, s))
-}
-
-fn floors(s: &Settings) -> Floors {
-    Floors { disk_mb: s.floor_disk_mb, ram_mb: s.floor_ram_mb, commit_mb: s.floor_commit_mb }
-}
-
-/// Idle build directories of the other projects under the eviction root.
-fn idle(root: &Path) -> Vec<Idle> {
-    let Ok(rd) = std::fs::read_dir(root) else { return Vec::new() };
-    rd.flatten()
-        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-        // An evicted directory keeps its marker (spec/Building.tla): nothing left in it, never listed again.
-        .filter(|e| !forge_os::only_marker(&e.path()))
-        .map(|e| {
-            let p = e.path();
-            let last = forge_os::mtime(&p.join(STAMP)).or_else(|| forge_os::mtime(&p)).unwrap_or(0);
-            Idle { name: e.file_name().to_string_lossy().into_owned(), last_built: last }
-        })
-        .collect()
-}
-
-/// 🛑 THE ONE WAY a build directory leaves the build drive (both evictions call it, nothing else deletes one):
-/// under its marker's lock, it is first PARKED when the machine has a park (operator, 2026-12-20: « every time
-/// it empties, it lands on the SSD, and it never rewrites what is already there »), then removed. A park that
-/// fails never blocks the eviction (memory comes first): it is said, and the project rebuilds.
-fn evict_one(s: &Settings, root: &Path, name: &str) -> (Result<Option<u64>, String>, Option<String>) {
-    let mut said = None;
-    let r = forge_os::remove_tree_with(&root.join(name), &mut |dir| {
-        said = s.park.as_deref().map(|park| park_one(Path::new(park), dir, name, s.park_max_mb));
-    });
-    (r, said)
-}
-
-/// Parks `dir` as `<park>/<name>` (only what changed written), marks when and how big, then keeps the whole
-/// park under `park-max-mb` (oldest parked leave first, never this one).
-fn park_one(park: &Path, dir: &Path, name: &str, max_mb: u64) -> String {
-    let t0 = Instant::now();
-    let to = park.join(name);
-    let d = match forge_os::sync_tree(dir, &to, &|r| forge_decide::park_leaves_out(r)) {
-        Ok(d) => d,
-        Err(e) => return format!("could not park {name} (evicted anyway, it rebuilds): {e}"),
-    };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    // ⚠️ Without its mark a park is never restored nor counted under the ceiling: a mark that fails is SAID.
-    let mark = to.join(forge_decide::PARK_MARK);
-    if let Err(e) = std::fs::write(&mark, format!("{now} {}\n", d.kept)) {
-        return format!("could not mark the park of {name} (evicted anyway, it rebuilds): {} ({e})", mark.display());
-    }
-    forge_os::same_owner(dir, &mark);
-    let parked: Vec<forge_decide::Parked> = std::fs::read_dir(park)
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| {
-                    let mark = std::fs::read_to_string(e.path().join(forge_decide::PARK_MARK)).ok()?;
-                    let (at, bytes) = forge_decide::park_mark(&mark)?;
-                    Some(forge_decide::Parked { name: e.file_name().to_string_lossy().into_owned(), bytes, parked_at: at })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let gone: Vec<String> = forge_decide::park_trim(parked, max_mb, name).into_iter().filter(|n| std::fs::remove_dir_all(park.join(n)).is_ok()).collect();
-    format!(
-        "parked {name}: {} files ({} MB) written, {} deleted, {} MB kept, {} ms{}",
-        d.files,
-        d.bytes / (1024 * 1024),
-        d.deleted,
-        d.kept / (1024 * 1024),
-        t0.elapsed().as_millis(),
-        if gone.is_empty() { String::new() } else { format!("; park over {max_mb} MB: removed {}", gone.join(", ")) }
-    )
-}
-
-/// Evicts idle projects, oldest first, until no floor is crossed. Returns what it did (journal, message).
-fn evict_until_clear(s: &Settings, target: &Path) -> Vec<String> {
-    let Some(root) = s.evict_root.as_deref().map(PathBuf::from) else { return Vec::new() };
-    let own = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut done = Vec::new();
-    for name in forge_decide::eviction_order(idle(&root), &own, NEVER_EVICTED) {
-        if forge_decide::crossed(forge_os::reading(target), floors(s)).is_none() {
-            break;
-        }
-        let (r, parked) = evict_one(s, &root, &name);
-        done.extend(parked);
-        match r {
-            Ok(Some(b)) => done.push(format!("evicted idle {name} ({} MB)", b / (1024 * 1024))),
-            Ok(None) => done.push(format!("kept {name}: a build holds it")),
-            Err(e) => done.push(format!("could not evict {name}: {e}")),
-        }
-    }
-    done
-}
-
-/// (What it does goes to stderr, the journal; "nothing to do" to stdout, which a watcher drops.)
-/// `forge --evict-idle`: the machine's memory watcher (Windows: the disque-ram service; Linux: the
-/// forge-evict-idle unit) gives room back with NO build running, under the same rule a build follows:
-/// floors of the machine file, oldest idle first, never `tmp`, never a directory a build holds.
-/// ⚠️ This is the ONLY evictor outside a build: a watcher that deletes build directories itself would copy
-/// the lock rule and drift (13/12/2026: the service had its own copy, Linux had none).
-fn evict_idle(all: bool) -> i32 {
-    let s = match machine_file().and_then(|(machine, absent)| match absent {
-        Some(p) => Err(format!("REFUSED: --evict-idle reads the machine file and there is none: write {p} or set FORGE_MACHINE_CONF")),
-        None => forge_config::machine_settings(&machine, &|k| std::env::var(k).ok()),
-    }) {
-        Ok(s) => s,
-        Err(e) => {
-            say(&e);
-            return REFUSED;
-        }
-    };
-    let Some(root) = s.evict_root.as_deref().map(PathBuf::from) else {
-        println!("evict-root none: this machine never evicts");
-        return 0;
-    };
-    if !root.is_dir() {
-        println!("no {}: nothing to evict", root.display());
-        return 0;
-    }
-    // `--evict-idle all` = the RELEASE of the door lease (a waiting request asked its room): every idle directory
-    // goes, floors or not; a directory a build holds never.
-    if all {
-        for name in forge_decide::eviction_order(idle(&root), "", NEVER_EVICTED) {
-            let (r, parked) = evict_one(&s, &root, &name);
-            if let Some(p) = parked {
-                say(&p);
-            }
-            match r {
-                Ok(Some(b)) => say(&format!("released idle {name} ({} MB) to the memory door", b / (1024 * 1024))),
-                Ok(None) => say(&format!("kept {name}: a build holds it")),
-                Err(e) => {
-                    say(&format!("could not release {name}: {e}"));
-                    return 1;
-                }
-            }
-        }
-        return 0;
-    }
-    match forge_decide::crossed(forge_os::reading(&root), floors(&s)) {
-        None => println!("floors clear: nothing evicted"),
-        Some(c) => {
-            say(&format!("under a floor: {c}"));
-            for l in evict_until_clear(&s, &root) {
-                say(&l);
-            }
-            if let Some(c) = forge_decide::crossed(forge_os::reading(&root), floors(&s)) {
-                say(&format!("still under a floor ({c}): nothing idle left to evict"));
-            }
-        }
-    }
-    lease_build_dirs(&root)
-}
-
-/// 🛑 EVERYTHING THROUGH THE DOOR (operator, 2026-12-19): the idle build directories hold memory (R: is RAM, Linux's
-/// /dev/shm too) the door could not give back: a request waited hours while 3.9 GB slept there. They are ONE lease
-/// of the door (`forge_decide::BUILD_DIRS_LEASE`), kept by `admit hold --stops-when-idle`: any waiting request makes it
-/// run its release, `forge --evict-idle all`. Re-declared here every minute when the size moved (`lease_step`).
-/// NEVER a second keeper: the old one ends before a new one starts. The MB of the lease live next to the directories
-/// (`LEASE_FILE`), trusted only while the door's ledger shows the lease alive.
-fn lease_build_dirs(root: &Path) -> i32 {
-    let names = forge_decide::eviction_order(idle(root), "", NEVER_EVICTED);
-    let idle_mb: u64 = names.iter().map(|n| forge_os::tree_bytes(&root.join(n), &|_| false)).sum::<u64>() / (1024 * 1024);
-    let live = forge_os::door_pids(forge_decide::BUILD_DIRS_LEASE);
-    let state = root.join(LEASE_FILE);
-    let held = if live.is_empty() { None } else { std::fs::read_to_string(&state).ok().and_then(|t| t.trim().parse::<u64>().ok()).or(Some(0)) };
-    let step = forge_decide::lease_step(held, idle_mb);
-    if step == forge_decide::LeaseStep::Keep {
-        return 0;
-    }
-    for pid in &live {
-        forge_os::end_process(*pid);
-    }
-    let _ = std::fs::remove_file(&state);
-    let forge_decide::LeaseStep::Declare(mb) = step else {
-        say("idle build directories: nothing left to lease, lease ended");
-        return 0;
-    };
-    let Some(admit) = forge_os::admit_program() else {
-        say("REFUSED: admit is neither next to forge nor on the PATH: the idle build directories are not leased to the memory door");
-        return REFUSED;
-    };
-    let Ok(me) = std::env::current_exe() else {
-        say("REFUSED: cannot find forge itself for the lease's release");
-        return REFUSED;
-    };
-    let words: Vec<String> = [admit.to_string_lossy().as_ref(), "hold", "--name", forge_decide::BUILD_DIRS_LEASE, "--mb", &mb.to_string(), "--stops-when-idle", "--", me.to_string_lossy().as_ref(), "--evict-idle", "all"]
-        .iter()
-        .map(|w| w.to_string())
-        .collect();
-    match forge_os::start_outliving(&words, "forge-build-dirs-lease") {
-        Ok(_) => {
-            let _ = std::fs::write(&state, mb.to_string());
-            say(&format!("idle build directories leased to the memory door: {mb} MB"));
-            0
-        }
-        Err(e) => {
-            say(&format!("REFUSED: lease of the idle build directories not started: {e}"));
-            REFUSED
-        }
-    }
-}
-
-/// `make-room` commands in order, measuring after each: (any ran, floors clear at the end).
-fn make_room(s: &Settings, work: &Path, target: &Path) -> (bool, bool) {
-    let f = floors(s);
-    let ran = make_room_while(s, work, &|| forge_decide::crossed(forge_os::reading(target), f).is_some());
-    (ran, forge_decide::crossed(forge_os::reading(target), f).is_none())
-}
-
-/// `make-room` commands in order while `short()` still holds, measured before each: any ran.
-fn make_room_while(s: &Settings, work: &Path, short: &dyn Fn() -> bool) -> bool {
-    let mut ran = false;
-    let mut declared: Option<forge_os::admit::Waiting> = None;
-    for cmd in &s.make_room {
-        if !short() {
-            break;
-        }
-        // 🛑 Making room is waiting for room: declared in the caller's wait report (see `admission`).
-        declared.get_or_insert_with(|| forge_os::admit::waiting("make-room"));
-        ran = true;
-        let m = match forge_os::run(cmd, work) {
-            Ok(c) => format!("make-room: {} => {c}", cmd.join(" ")),
-            Err(e) => format!("make-room: {} => {e}", cmd.join(" ")),
-        };
-        say(&m);
-        journal(s, &m);
-    }
-    ran
-}
-
-fn cache_fingerprint(work: &Path) -> String {
-    let read = |p: &Path| std::fs::read(p).unwrap_or_default();
-    let mut parts: Vec<Vec<u8>> = vec![read(&work.join("Cargo.lock")), read(&work.join(".cargo").join("config.toml")), forge_os::rustc_version().into_bytes()];
-    for k in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"] {
-        parts.push(std::env::var(k).unwrap_or_default().into_bytes());
-    }
-    // Every manifest of the workspace (dependencies and profiles live there).
-    fn manifests(d: &Path, out: &mut Vec<PathBuf>, depth: u32) {
-        let Ok(rd) = std::fs::read_dir(d) else { return };
-        for e in rd.flatten() {
-            let p = e.path();
-            let name = e.file_name();
-            if p.is_dir() && depth < 4 && name != "target" && name != ".git" && name != "node_modules" {
-                manifests(&p, out, depth + 1);
-            } else if name == "Cargo.toml" {
-                out.push(p);
-            }
-        }
-    }
-    let mut m = Vec::new();
-    manifests(work, &mut m, 0);
-    m.sort();
-    for p in m {
-        parts.push(read(&p));
-    }
-    let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
-    forge_decide::fingerprint(&refs)
-}
-
-fn journal(s: &Settings, line: &str) {
-    let Some(dir) = Path::new(&s.target).parent() else { return };
-    let p = dir.join("forge.journal");
-    if std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0) > JOURNAL_MAX {
-        let t = std::fs::read_to_string(&p).unwrap_or_default();
-        let half: String = t.lines().skip(t.lines().count() / 2).map(|l| format!("{l}\n")).collect();
-        let _ = std::fs::write(&p, half);
-    }
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
-        let _ = writeln!(f, "{} {} {line}", forge_os::now(), s.name);
-    }
-}
-
-fn status(conf: &Path, s: &Settings) -> i32 {
-    let r = forge_os::reading(Path::new(&s.target));
-    println!("project {} ({})", s.name, conf.display());
-    println!("target {} | temp {} | lock {} | budget {} s", s.target, s.temp, s.lock, s.budget_s);
-    println!("left: drive {:?} MB, RAM {:?} MB, commit {:?} MB | floors {}/{}/{}", r.disk_mb, r.ram_mb, r.commit_mb, s.floor_disk_mb, s.floor_ram_mb, s.floor_commit_mb);
-    if let Some(root) = s.evict_root.as_deref() {
-        let mut i = idle(Path::new(root));
-        i.sort_by_key(|x| x.last_built);
-        for x in i {
-            println!("  {} last built {} s ago", x.name, forge_os::now().saturating_sub(x.last_built));
-        }
-    }
-    println!("need on this machine: {}", forge_os::read_need(&s.name).map_or("not measured yet (builds alone)".into(), |n| format!("{} MB a job, {} MB at most", n.per_job_mb, n.whole_mb)));
-    let run = forge_os::running(&s.lock, None);
-    println!("{} build(s) running (at most {}, one per core)", run.len(), forge_os::places());
-    for r in run {
-        println!("  place {}: {} job(s), reserved {} MB, started {} s ago", r.index, r.jobs, r.reserved_mb, forge_os::now_ms().saturating_sub(r.started) / 1000);
-    }
-    0
 }
 
 fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
@@ -719,11 +102,12 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         return REFUSED;
     }
     // ⚠️ Held for the WHOLE build (dropped at the end of this function): no evictor deletes this directory meanwhile.
-    let _building = match forge_os::hold_building(&target) {
+    forge_os::on_caller_end(caller_ended);
+    let _building = match hold_directory(&target) {
         Ok(b) => b,
         Err(e) => {
             say(&e);
-            return REFUSED;
+            return forge_decide::door_exit(&e, forge_os::GAVE_UP);
         }
     };
     // 🛑 spec/Building.tla, BuildingTempFirst.cfg: what the build needs inside its directory is created only once it
@@ -732,8 +116,21 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         say(&format!("REFUSED: cannot create {} ({e})", temp.display()));
         return REFUSED;
     }
-    forge_os::on_caller_end(caller_ended);
-    let mut adm = match admission(&s.lock, Some(&s.name), s.floor_ram_mb, &target, u32::MAX) {
+    // ⚠️ « Empty » = no artifact: this build's own temp folder and lock marker are already in it (created just
+    // above), so a plain « no entry » test was never true and nothing was ever restored (found 2026-12-20).
+    let empty = forge_os::list_tree(&target, &|r| forge_decide::park_leaves_out(r)).is_empty();
+    // PARK first: the whole build directory as it was evicted (only what changed was written there).
+    let parked = s.park.as_deref().map(|p| Path::new(p).join(&s.name)).filter(|p| empty && p.join(forge_decide::PARK_MARK).is_file());
+    // The need this build asks: its IDLE one when it has nothing to recompile as far as forge can tell, else the full one.
+    let holds_artifacts = forge_decide::artifacts_present(s.runner.is_some(), empty, parked.is_some());
+    let last = forge_os::read_last_build(&s.name);
+    let idle_need = forge_os::idle_name(&s.name);
+    let unchanged = forge_decide::nothing_to_rebuild(last.as_ref().map(|(k, t)| (k.as_str(), *t)), &key, newest_at_start.as_ref().map(|n| n.0), holds_artifacts);
+    let mut need_of = if unchanged && forge_decide::idle_applies(forge_os::need_now(&idle_need), forge_os::need_now(&s.name)) { idle_need.clone() } else { s.name.clone() };
+    if need_of == idle_need {
+        say("nothing to recompile as far as the sources say: the door is asked what such a build takes, not a compilation's memory");
+    }
+    let mut adm = match admission(&s.lock, Some(&need_of), s.floor_ram_mb, &target, u32::MAX) {
         Ok(a) => a,
         Err(e) => {
             say(&e);
@@ -757,11 +154,6 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             return REFUSED;
         }
     }
-    // ⚠️ « Empty » = no artifact: this build's own temp folder and lock marker are already in it (created just
-    // above), so a plain « no entry » test was never true and nothing was ever restored (found 2026-12-20).
-    let empty = forge_os::list_tree(&target, &|r| forge_decide::park_leaves_out(r)).is_empty();
-    // PARK first: the whole build directory as it was evicted (only what changed was written there).
-    let parked = s.park.as_deref().map(|p| Path::new(p).join(&s.name)).filter(|p| empty && p.join(forge_decide::PARK_MARK).is_file());
     if let Some(from) = &parked {
         let t0 = Instant::now();
         match forge_os::copy_tree(from, &target, &|r| forge_decide::park_leaves_out(r)) {
@@ -840,7 +232,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // 🛑 ONE reading of what this target holds, read again after the build: its growth is THIS build's (see below).
         let own_before_mb = if s.ram_target { forge_os::tree_mb(&target) } else { 0 };
         let already_mb = if in_ceiling_disk { 0 } else { own_before_mb };
-        let beside = forge_decide::beside_mb(s.ram_target, forge_os::read_disk_need(&s.name), in_ceiling_disk, already_mb);
+        let beside = forge_decide::beside_mb(s.ram_target, forge_os::read_disk_need(&need_of), in_ceiling_disk, already_mb);
         let job = format!("{}{}", forge_os::BUILD_JOB, s.name);
         // The door jobs this build needs (forge.conf `needs`): never asked to stop for it, even while it waits.
         let needs: Vec<&str> = s.needs.iter().map(String::as_str).collect();
@@ -871,7 +263,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 if forge_decide::readmit_after_room(readmitted, !s.make_room.is_empty()) {
                     readmitted = true;
                     drop(adm);
-                    adm = match admission(&s.lock, Some(&s.name), s.floor_ram_mb, &target, u32::MAX) {
+                    adm = match admission(&s.lock, Some(&need_of), s.floor_ram_mb, &target, u32::MAX) {
                         Ok(a) => a,
                         Err(e) => {
                             say(&e);
@@ -885,7 +277,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 if !fits(&adm) {
                     // The door is asked for each smaller count, its least ceiling as `admission` would compute it.
                     // Unmeasured: the ceiling does not shrink with the jobs, so it halves as before.
-                    let (need, half) = (forge_os::need_now(&s.name), adm.jobs / 2);
+                    let (need, half) = (forge_os::need_now(&need_of), adm.jobs / 2);
                     let door = |j: u32| match need {
                         Some(n) => forge_os::door_fits(forge_decide::ceiling(Some(n), n.reserve(j), 0).0.saturating_add(beside)),
                         None => j <= half,
@@ -895,7 +287,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                         say(&l);
                         journal(s, &l);
                         drop(adm);
-                        adm = match admission(&s.lock, Some(&s.name), s.floor_ram_mb, &target, fewer) {
+                        adm = match admission(&s.lock, Some(&need_of), s.floor_ram_mb, &target, fewer) {
                             Ok(a) => a,
                             Err(e) => {
                                 say(&e);
@@ -1061,12 +453,25 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 // What its RAM disk took when it was stopped (the runner reports it on its ceiling-exit too): that
                 // part grows the disk, never the jobs (forge_decide::grown_need).
                 let disk_at_hit = std::fs::read_to_string(&report).ok().and_then(|t| forge_decide::parse_report(&t).ok()).and_then(|r| r.ram_disk_mb);
-                let grown = forge_decide::grown_need(forge_os::read_need(&s.name), at, adm.jobs, disk_at_hit);
-                forge_os::write_need(&s.name, grown);
-                let m = format!("OVER ITS MEMORY CEILING: cargo failed at the {at} MB the door gave it; its need is now {} MB, it starts again", grown.whole_mb);
-                say(&m);
-                journal(s, &m);
-                Err(adm.jobs)
+                if need_of == idle_need {
+                    // It had something to do after all (or its tests took more): the full need, all its jobs. That
+                    // need itself did not fail: never grown here.
+                    if let Some(n) = forge_decide::idle_after_hit(forge_os::read_need(&idle_need), at, adm.jobs, disk_at_hit) {
+                        forge_os::write_need(&idle_need, n);
+                    }
+                    need_of = s.name.clone();
+                    let m = format!("OVER ITS IDLE CEILING: more to do than the sources said ({at} MB given); it starts again with a compilation's memory");
+                    say(&m);
+                    journal(s, &m);
+                    Err(u32::MAX)
+                } else {
+                    let grown = forge_decide::grown_need(forge_os::read_need(&s.name), at, adm.jobs, disk_at_hit);
+                    forge_os::write_need(&s.name, grown);
+                    let m = format!("OVER ITS MEMORY CEILING: cargo failed at the {at} MB the door gave it; its need is now {} MB, it starts again", grown.whole_mb);
+                    say(&m);
+                    journal(s, &m);
+                    Err(adm.jobs)
+                }
             }
             t => t,
         };
@@ -1087,7 +492,12 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                     Err(_) => forge_decide::Report::default(),
                 };
                 let measured = forge_decide::measured_from(took, adm.jobs, forge_os::peak_process_mb(), whole, reported);
-                let known = forge_os::read_need(&s.name);
+                // What it recompiled decides WHICH need it measured: nothing ⇒ the idle one (forge_decide::nothing_to_rebuild),
+                // never the full one; unknown (a runner that does not say) ⇒ the full one, as before.
+                let units = forge_os::rebuilt_units(&target, build_began);
+                let rebuilt = forge_decide::rebuilt_count(&units, reported.rebuilt_units, s.runner.is_some());
+                let measures = if rebuilt == Some(0) { &idle_need } else { &s.name };
+                let known = forge_os::read_need(measures);
                 // A crowded build counts the others' memory as its own: kept only when nothing is known, PROVISIONAL (next_need).
                 // ⚠️ Only a build that SUCCEEDED measures: a refused or failed one ran a fraction of the work
                 // (measured 06/12/2026: a runner refused at once wrote "4 MB", every core would then be given).
@@ -1096,7 +506,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 // at the same time, kept as a maximum forever. Paid on 2026-12-20: forge's need read 2 332 MB for a
                 // 283 MB target, `forge test` of binaries already built asked 5 125 MB and waited 600 s, given up.
                 if code == 0 && s.ram_target {
-                    forge_os::record_own_growth(&s.name, &target, own_before_mb);
+                    forge_os::record_own_growth(measures, &target, own_before_mb);
                 }
                 // The room its RAM disk has left: the bound of the next build's disk (always the latest, never a maximum).
                 if code == 0
@@ -1106,21 +516,18 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 }
                 if code == 0
                     && let Some(m) = measured
-                    && let Some((need, provisional)) = forge_decide::next_need(known, forge_os::need_is_provisional(&s.name), m, crowded)
+                    && let Some((need, provisional)) = forge_decide::next_need(known, forge_os::need_is_provisional(measures), m, crowded)
                 {
                     if Some(need) != known {
-                        forge_os::write_need(&s.name, need);
+                        forge_os::write_need(measures, need);
                     }
-                    forge_os::set_need_provisional(&s.name, provisional);
+                    forge_os::set_need_provisional(measures, provisional);
                 }
-                let units = forge_os::rebuilt_units(&target, build_began);
-                say(&forge_decide::rebuilt_line(&units));
+                say(&forge_decide::rebuilt_line(&units, rebuilt, reported.rebuilt_units.is_some()));
                 if code == 0
                     && let Some((newest, _)) = &newest_at_start
                 {
-                    let last = forge_os::read_last_build(&s.name);
-                    let rebuilt = units.iter().map(|u| u.1).sum();
-                    if let Some(l) = forge_decide::rebuild_without_change(last.as_ref().map(|(k, t)| (k.as_str(), *t)), &key, *newest, rebuilt) {
+                    if let Some(l) = forge_decide::rebuild_without_change(last.as_ref().map(|(k, t)| (k.as_str(), *t)), &key, *newest, rebuilt.unwrap_or(0)) {
                         say(&l);
                         journal(s, &l);
                     }
@@ -1136,7 +543,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 if CALLER_GONE.load(std::sync::atomic::Ordering::SeqCst) {
                     caller_ended();
                 }
-                adm = match admission(&lock, Some(&s.name), s.floor_ram_mb, &target, jobs) {
+                adm = match admission(&lock, Some(&need_of), s.floor_ram_mb, &target, jobs) {
                     Ok(a) => a,
                     Err(e) => {
                         say(&e);
@@ -1242,14 +649,17 @@ mod caller_guard {
     fn armed_first(src: &str) -> Result<(), String> {
         let src = src.replace("\r\n", "\n");
         let w = src.find("    forge_os::on_caller_end(caller_ended);\n").ok_or("caller watch never armed")?;
-        let a = src.find("let mut adm = match admission(").ok_or("no first admission")?;
-        if w < a { Ok(()) } else { Err("caller watch armed after the first wait".into()) }
+        let a = src.find("hold_directory(&target)").ok_or("no hold of the build directory")?;
+        if w < a && src.find("let mut adm = match admission(").is_some_and(|x| a < x) { Ok(()) } else { Err("caller watch armed after the first wait".into()) }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::BUILDING;
+
+    /// Every source of this binary: a guard that reads one file is blind to what moves to another.
+    const SOURCES: [(&str, &str); 5] = [("main.rs", include_str!("main.rs")), ("arbiter.rs", include_str!("arbiter.rs")), ("evict.rs", include_str!("evict.rs")), ("install.rs", include_str!("install.rs")), ("project.rs", include_str!("project.rs"))];
 
     /// A caller that ends while forge waits for its place ends forge (`caller_ended`): that holds only if
     /// nothing counts as building before `forge_os::start`. Sabotage (seen blind by assay, 2026-12-11): `true`.
@@ -1261,11 +671,12 @@ mod tests {
     /// The `forge_os::start` calls that WAIT (`s.priority, true,`) outside `door_wait`: each one would hold its
     /// place's whole reservation while it waits (the Trinity's rule 3).
     fn waits_outside_door_wait(src: &str) -> Vec<String> {
-        let body = src.split("\nmod tests {").next().unwrap_or(src);
+        let src = src.replace("\r\n", "\n");
+        let body = src.split("\nmod tests {").next().unwrap_or(&src);
         let mut out = Vec::new();
         let mut inside = false;
         for l in body.lines() {
-            if l.starts_with("fn door_wait(") {
+            if l.starts_with("pub(crate) fn door_wait(") {
                 inside = true;
             } else if inside && l.starts_with('}') {
                 inside = false;
@@ -1280,8 +691,10 @@ mod tests {
     /// it waits. Sabotage seen red: a waiting `forge_os::start` written back in `run` (as it was until 2026-12-20).
     #[test]
     fn a_build_waits_at_the_door_only_through_door_wait() {
+        for (file, src) in SOURCES {
+            assert_eq!(waits_outside_door_wait(src), Vec::<String>::new(), "{file}");
+        }
         let src = include_str!("main.rs");
-        assert_eq!(waits_outside_door_wait(src), Vec::<String>::new());
         let body = src.split("\nmod tests {").next().unwrap_or(src);
         assert_eq!(body.matches("door_wait(s, &mut adm,").count(), 2, "both door waits (cores, memory) go through door_wait");
         let sabotaged = "fn run() {\n    let r = forge_os::start(&job, adm.ceiling, beside, s.priority, true, adm.jobs);\n}\n";
@@ -1290,7 +703,7 @@ mod tests {
 
     /// Body of `fn <name>(` up to its closing brace at the start of a line.
     fn body_of<'a>(src: &'a str, name: &str) -> &'a str {
-        let from = src.find(&format!("\nfn {name}(")).map_or("", |i| &src[i..]);
+        let from = src.find(&format!("\npub(crate) fn {name}(")).map_or("", |i| &src[i..]);
         from.find("\n}\n").map_or(from, |e| &from[..e])
     }
 
@@ -1299,8 +712,8 @@ mod tests {
     /// declaration removed from one of them is seen.
     #[test]
     fn every_wait_of_forges_own_is_declared_in_the_wait_report() {
-        let src = include_str!("main.rs");
-        for f in ["admission", "make_room_while"] {
+        let src = include_str!("arbiter.rs");
+        for (src, f) in [(src, "admission"), (src, "hold_directory"), (include_str!("evict.rs"), "make_room_while")] {
             assert!(body_of(src, f).contains("admit::waiting("), "{f} waits for room without declaring it");
         }
         let sabotaged = src.replacen("admit::waiting(\"arbiter\")", "None.unwrap()", 1);

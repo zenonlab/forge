@@ -1,7 +1,3 @@
 # Typed exceptions of `assay gates` (<gate> <path> <type> <reason>); a dead one is red.
 machine-path crates/forge-config/src/lib.rs fixture settings samples: a drive-letter build directory is the value these tests parse
-file-size crates/forge-decide/src/lib.rs ceiling 1355 split pending, BACKLOG.md line "split every code file above 800 lines"
-file-size crates/forge-os/src/lib.rs ceiling 1701 split pending, BACKLOG.md line "split every code file above 800 lines"
-file-size crates/forge/src/main.rs ceiling 1309 split pending, BACKLOG.md line "split every code file above 800 lines"
-file-size crates/forge/tests/door.rs ceiling 924 split pending, BACKLOG.md line "split every code file above 800 lines"
 file-size crates/stack-plan/src/lib.rs ceiling 844 split pending, BACKLOG.md line "split every code file above 800 lines"

@@ -96,7 +96,8 @@ changing its clause in the same commit.
   AT its ceiling grows the disk part by what the disk took there (twice), the jobs by what was left, never the
   disk counted as jobs. The first report replaces a per-job need measured without one. `ram-disk-free-mb` = the room that disk has left once the build is over (its size cap minus what
   it holds), kept as the LATEST value: every admission asks at most that room for the disk (`bounded_by_disk`),
-  the stored need never lowered by it. An unknown key or a non-number refuses the whole report, said, measured
+  the stored need never lowered by it. `rebuilt-units` = how many units the runner's cargo recompiled (its target is not
+  in forge's sight): without it a runner's rebuild is said « unknown », never « nothing » (F23). An unknown key or a non-number refuses the whole report, said, measured
   without it. Tests:
   `forge-decide::a_ram_disk_never_asks_more_than_the_room_it_has_left`,
   `door::a_runner_report_sets_one_jobs_cost_and_its_ram_disk`,
@@ -161,7 +162,12 @@ changing its clause in the same commit.
   with `admit::decide::GAVE_UP` (« gave up after N s of waiting »), and whoever held the room keeps it. While a
   build waits at the door its place reserves 0 MB (`door_wait`, the ONE waiting call); once admitted it writes back
   its reservation, its start time (the youngest gives way) and `alone` read again (a crowded need stays provisional).
+  A build waiting for a place wakes with WHICHEVER build ends first (`PlaceWatch`), never the oldest alone; a second
+  build of the same project waits for its directory under the same limit, the wait declared to the door's reports
+  (`hold_directory`), so a caller that times the build takes it off.
   Tests: `forge-decide::a_wait_past_its_limit_exits_unknown_never_refused`, `forge-os::a_wait_for_a_place_ends_at_its_limit`,
+  `a_wait_for_a_place_ends_with_whichever_build_ends_first`, `a_wait_for_a_build_directory_ends_at_its_limit_or_with_its_holder`,
+  `needs::a_second_build_of_a_project_starts_when_the_first_ends`,
   `forge::a_build_waits_at_the_door_only_through_door_wait`.
 - F18. ONE list of keys (2026-12-20): `forge_config::KEYS` splits into `REQUIRED` and `OFF` (each optional key's
   ONE off value), every key in exactly one. `forge --fill-machine <file>` appends the missing `OFF` keys (text
@@ -193,3 +199,12 @@ changing its clause in the same commit.
   read from its own index (the caller's `GIT_*` repository variables are dropped). Tests:
   `a_hook_without_its_execute_bit_is_named`, `a_hook_recorded_without_its_execute_bit_turns_the_check_red`,
   `a_repository_without_rust_has_its_hooks_checked_by_the_fleet`.
+- F23. A build with nothing to recompile never asks a compilation's memory (2026-12-22: a bench step with 0 units to
+  rebuild asked 3.6 GB, a neighbour's build zone was written out then read back, twice in one bench). Nothing to
+  recompile = same key as the last successful build, no newer source, artifacts in place (`nothing_to_rebuild`). Such
+  a build asks the project's IDLE need, measured by its own earlier idle builds and kept apart (`<project>.idle`);
+  never measured or not smaller = the full need (`idle_applies`). A wrong guess costs one restart, never a failure:
+  stopped at its idle ceiling, the build starts again with the full need (`idle_after_hit`). A build that recompiled
+  anything never writes the idle need. Tests: `forge-decide::nothing_to_rebuild_needs_the_same_key_no_newer_source_and_the_artifacts`,
+  `an_idle_need_is_asked_only_when_measured_and_smaller`, `needs::a_build_with_nothing_to_recompile_never_asks_a_compilations_memory`,
+  `needs::an_idle_build_stopped_at_its_ceiling_starts_again_with_the_full_need`.
