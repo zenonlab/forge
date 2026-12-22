@@ -1,4 +1,7 @@
 ------------------------------- MODULE Building -------------------------------
+\* counter-examples: BuildingUnlink BuildingTempFirst
+\* anchored-by: crates/forge-os/src/lib.rs a_build_waiting_on_an_eviction_holds_the_marker_every_later_evictor_tries
+\* covers: crates/forge-os/src/lib.rs crates/forge/src/main.rs
 (***************************************************************************)
 (* A build directory is never emptied under a running build (CONTRACT     *)
 (* F6b/F6c), checked over every interleaving of one build and two          *)
