@@ -186,3 +186,7 @@ changing its clause in the same commit.
   rewrites that one `rev` (`stack_plan::manifest_with_rev`), runs `cargo update -p <crate>` and checks the lock
   builds that commit (`lock_builds`); any failure puts the manifest back. A pin moved by hand stays refused by
   `stack check` (stale pin). Test: `a_pin_moves_to_the_published_commit_and_only_its_line_changes`.
+- F22. A hook carries its execute bit in git (2026-12-22). Git on Linux and macOS ignores a hook recorded `100644`:
+  the checks before a commit vanish there without a word, and Windows never shows it. `stack check` names each one
+  (`stack_plan::hooks_not_executable`, read from `git ls-files -s`, never from the disk); `stack install` records the
+  bit. Tests: `a_hook_without_its_execute_bit_is_named`, `a_hook_recorded_without_its_execute_bit_turns_the_check_red`.

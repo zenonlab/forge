@@ -56,6 +56,11 @@ fn hooks_dir(root: &Path) -> Option<PathBuf> {
     git(root, &["config", "core.hooksPath"]).filter(|s| !s.is_empty()).map(|p| root.join(p))
 }
 
+/// The hooks under `hooks` that git records without their execute bit (F22, `stack_plan::hooks_not_executable`).
+fn hooks_not_executable(root: &Path, hooks: &Path) -> Vec<String> {
+    git(root, &["ls-files", "-s", "--", &hooks.to_string_lossy()]).map(|s| stack_plan::hooks_not_executable(&s)).unwrap_or_default()
+}
+
 /// assay's gates (`assay gates --list`): THE list, never a copy in stack (`stack_plan::parse_gate_list`).
 fn known_gates() -> Result<Vec<String>, String> {
     let o = Command::new("assay").args(["gates", "--list"]).stdin(Stdio::null()).output().map_err(|e| format!("REFUSED: assay not on PATH ({e}): build it in the assay repository (forge build --release -p assay)"))?;
@@ -142,6 +147,14 @@ fn install(args: &[String]) -> Result<i32, String> {
         if let Some(t) = stack_plan::hook_with_line(existing.as_deref(), hook) {
             write_new(&p, &t, &mut done)?;
         }
+    }
+    // A hook just written is not in git's records yet: added first, then every hook without its bit gets it.
+    for hook in ["pre-commit", "commit-msg"].iter().map(|h| hooks.join(h)).filter(|p| p.starts_with(&root)) {
+        git(&root, &["add", "--", &hook.to_string_lossy()]).ok_or_else(|| format!("REFUSED: git add {} failed", hook.display()))?;
+    }
+    for h in hooks_not_executable(&root, &hooks) {
+        git(&root, &["add", "--chmod=+x", "--", &h]).ok_or_else(|| format!("REFUSED: git add --chmod=+x {h} failed"))?;
+        done.push(format!("execute bit recorded: {h}"));
     }
     let attr = root.join(".gitattributes");
     if let Some(t) = stack_plan::attributes_with(std::fs::read_to_string(&attr).ok().as_deref()) {
@@ -231,6 +244,9 @@ fn missing_at(root: &Path) -> (Vec<String>, Vec<String>) {
                 if stack_plan::hook_with_line(t.as_deref(), hook).is_some() {
                     missing.push(format!("{} lacks the stack line", d.join(hook).display()));
                 }
+            }
+            for h in hooks_not_executable(&root, &d) {
+                missing.push(format!("{h} is recorded without its execute bit: git ignores it on Linux and macOS (stack install sets it, or: git add --chmod=+x {h})"));
             }
         }
     }

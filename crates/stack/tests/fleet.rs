@@ -39,3 +39,24 @@ fn a_folder_with_no_rust_repository_is_red_never_a_silent_green() {
     let _ = std::fs::remove_dir_all(&fleet);
     assert_eq!(o.status.code(), Some(1), "{out}");
 }
+
+/// F22 on a real repository: git's own record is read, whatever the disk of this system says of the file.
+#[test]
+fn a_hook_recorded_without_its_execute_bit_turns_the_check_red() {
+    let repo = scratch("hook-bit");
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "core.hooksPath", ".githooks"]);
+    std::fs::create_dir_all(repo.join(".githooks")).unwrap();
+    std::fs::write(repo.join(".githooks/pre-commit"), "#!/bin/sh\n").unwrap();
+    let check = || {
+        let o = Command::new(env!("CARGO_BIN_EXE_stack")).arg("check").current_dir(&repo).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    git(&repo, &["add", "--chmod=-x", ".githooks/pre-commit"]);
+    let without = check();
+    git(&repo, &["add", "--chmod=+x", ".githooks/pre-commit"]);
+    let with = check();
+    let _ = std::fs::remove_dir_all(&repo);
+    assert!(without.contains("MISSING: .githooks/pre-commit is recorded without its execute bit"), "{without}");
+    assert!(!with.contains("execute bit"), "{with}");
+}
