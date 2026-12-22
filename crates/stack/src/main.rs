@@ -14,13 +14,27 @@
 use stack_plan::{Build, StackConf};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 fn say(s: &str) {
     eprintln!("stack: {s}");
 }
 
+/// The variables that tie git to ONE repository (`git rev-parse --local-env-vars`), filled by `fleet` alone: it
+/// visits OTHER repositories, and a caller's `GIT_INDEX_FILE` (a git hook, a bench's copy) would make each of them
+/// answer from that one index. ⚠️ Never for the current repository: its pre-commit MUST read the index git hands it.
+static VISITING: OnceLock<Vec<String>> = OnceLock::new();
+
+fn command(program: &str) -> Command {
+    let mut c = Command::new(program);
+    for v in VISITING.get().into_iter().flatten() {
+        c.env_remove(v);
+    }
+    c
+}
+
 fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let o = Command::new("git").args(args).current_dir(root).stdin(Stdio::null()).output().ok()?;
+    let o = command("git").args(args).current_dir(root).stdin(Stdio::null()).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
@@ -194,6 +208,13 @@ fn check() -> Result<i32, String> {
     Ok(1)
 }
 
+/// One line per hook of `root` that git would skip on Linux and macOS: said by `stack check` and by the fleet,
+/// for a Rust repository and for any other.
+fn hook_gaps(root: &Path, hooks: &Path) -> Vec<String> {
+    let gap = |h: &String| format!("{h} is recorded without its execute bit: git ignores it on Linux and macOS (git add --chmod=+x {h}; in a Rust project, stack install sets it)");
+    hooks_not_executable(root, hooks).iter().map(gap).collect()
+}
+
 /// What the repository at `root` misses (empty = complete and green); `tell` prints its declared notes.
 /// What the stack of `root` lacks, and the declared choices worth saying (`stack check` prints them, the fleet
 /// does not): returned, never printed here, so one walk serves both callers.
@@ -216,14 +237,14 @@ fn missing_at(root: &Path) -> (Vec<String>, Vec<String>) {
     };
     if let Some(c) = &conf {
         match &c.build {
-            Build::Forge => match Command::new("forge").arg("--check").current_dir(&root).stdin(Stdio::null()).output() {
+            Build::Forge => match command("forge").arg("--check").current_dir(&root).stdin(Stdio::null()).output() {
                 Ok(o) if o.status.success() => {}
                 Ok(o) => missing.push(format!("forge.conf: {}", String::from_utf8_lossy(&o.stderr).trim())),
                 Err(e) => missing.push(format!("forge not on PATH ({e})")),
             },
             Build::Own(r) => notes.push(format!("builds through its own script (declared): {r}")),
         }
-        let o = Command::new("assay").arg("gates").args(stack_plan::gate_args(c)).current_dir(&root).stdin(Stdio::null()).output();
+        let o = command("assay").arg("gates").args(stack_plan::gate_args(c)).current_dir(&root).stdin(Stdio::null()).output();
         match o {
             Ok(o) if o.status.success() => {}
             Ok(o) => missing.push(format!("gates are red:\n{}", String::from_utf8_lossy(&o.stdout).trim_end())),
@@ -245,9 +266,7 @@ fn missing_at(root: &Path) -> (Vec<String>, Vec<String>) {
                     missing.push(format!("{} lacks the stack line", d.join(hook).display()));
                 }
             }
-            for h in hooks_not_executable(&root, &d) {
-                missing.push(format!("{h} is recorded without its execute bit: git ignores it on Linux and macOS (stack install sets it, or: git add --chmod=+x {h})"));
-            }
+            missing.extend(hook_gaps(&root, &d));
         }
     }
     for l in stack_plan::attributes_missing(std::fs::read_to_string(root.join(".gitattributes")).ok().as_deref()) {
@@ -287,6 +306,8 @@ fn missing_at(root: &Path) -> (Vec<String>, Vec<String>) {
 /// repository tracking a Cargo.toml must have its stack complete and green (`stack check`, gates
 /// included, all repositories at once). The folders and the exception file are given by the caller,
 /// NEVER written here (another machine, another user). Verdict and exception rules: `stack_plan::fleet_verdict`.
+/// Every OTHER repository met, and the one a given folder lives in (a home folder under git), has its hooks'
+/// execute bit checked (F22): no exception there, the repair is one command and changes no content.
 /// `--hook`: for a session-start hook, whose harness reads stdout ONLY on exit 0 (Claude Code, Codex): the
 /// verdict goes to stdout and the exit is 0, red or green, so the agent READS the red instead of losing it.
 fn fleet(args: &[String]) -> Result<i32, String> {
@@ -308,13 +329,22 @@ fn fleet(args: &[String]) -> Result<i32, String> {
         Some(f) => stack_plan::parse_fleet_exceptions(&std::fs::read_to_string(f).map_err(|e| format!("REFUSED: {f} unreadable ({e})"))?)?,
         None => Vec::new(),
     };
+    let here = std::env::current_dir().map_err(|e| e.to_string())?;
+    let tied = git(&here, &["rev-parse", "--local-env-vars"]).ok_or("REFUSED: git does not name its per-repository variables")?;
+    let _ = VISITING.set(tied.lines().map(str::to_string).collect());
     let mut repos: Vec<(String, PathBuf)> = Vec::new();
+    let mut others: Vec<(String, PathBuf)> = Vec::new();
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     for d in &dirs {
         let mut here: Vec<PathBuf> = std::fs::read_dir(d).map_err(|e| format!("REFUSED: {} unreadable ({e})", d.display()))?.flatten().map(|e| e.path()).collect();
         here.sort();
-        for p in here {
-            if p.join(".git").exists() && git(&p, &["ls-files", "--", "*Cargo.toml"]).is_some_and(|s| !s.is_empty()) {
-                repos.push((p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), p));
+        for p in here.into_iter().filter(|p| p.join(".git").exists()) {
+            let rust = git(&p, &["ls-files", "--", "*Cargo.toml"]).is_some_and(|s| !s.is_empty());
+            if rust { &mut repos } else { &mut others }.push((name(&p), p));
+        }
+        if let Some(top) = git(d, &["rev-parse", "--show-toplevel"]).map(|s| PathBuf::from(s.trim())) {
+            if !others.iter().any(|(_, p)| *p == top) {
+                others.push((name(&top), top));
             }
         }
     }
@@ -322,7 +352,13 @@ fn fleet(args: &[String]) -> Result<i32, String> {
         let running: Vec<_> = repos.iter().map(|(n, p)| (n.clone(), s.spawn(move || missing_at(p).0))).collect();
         running.into_iter().map(|(n, h)| (n, h.join().unwrap_or_else(|_| vec!["the check panicked".into()]))).collect()
     });
-    let (red, excepted) = stack_plan::fleet_verdict(&found, &exceptions);
+    let gaps: Vec<String> = std::thread::scope(|s| {
+        let look = |p: &Path| hooks_dir(p).map(|d| hook_gaps(p, &d)).unwrap_or_default();
+        let running: Vec<_> = others.iter().map(|(n, p)| (n, s.spawn(move || look(p)))).collect();
+        running.into_iter().flat_map(|(n, h)| h.join().unwrap_or_else(|_| vec!["the check panicked".into()]).into_iter().map(move |g| format!("{n}: {g}"))).collect()
+    });
+    let (mut red, excepted) = stack_plan::fleet_verdict(&found, &exceptions);
+    red.extend(gaps);
     let tell = |s: &str| if hook { println!("stack: {s}") } else { say(s) };
     for e in &excepted {
         tell(e);
@@ -331,7 +367,7 @@ fn fleet(args: &[String]) -> Result<i32, String> {
         tell(&format!("RED: {r}"));
     }
     if red.is_empty() {
-        tell(&format!("fleet: {} Rust repositories, every stack complete and green", found.len()));
+        tell(&format!("fleet: {} Rust repositories, every stack complete and green; {} others, every hook runs on every system", found.len(), others.len()));
         return Ok(0);
     }
     tell("fleet RED: fix each line at its source (`stack install`, `stack check` in that repository), or add a typed exception line");

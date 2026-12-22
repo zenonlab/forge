@@ -189,4 +189,7 @@ changing its clause in the same commit.
 - F22. A hook carries its execute bit in git (2026-12-22). Git on Linux and macOS ignores a hook recorded `100644`:
   the checks before a commit vanish there without a word, and Windows never shows it. `stack check` names each one
   (`stack_plan::hooks_not_executable`, read from `git ls-files -s`, never from the disk); `stack install` records the
-  bit. Tests: `a_hook_without_its_execute_bit_is_named`, `a_hook_recorded_without_its_execute_bit_turns_the_check_red`.
+  bit. `stack fleet` checks it in EVERY repository met, Rust or not, and in the one a given folder lives in, each
+  read from its own index (the caller's `GIT_*` repository variables are dropped). Tests:
+  `a_hook_without_its_execute_bit_is_named`, `a_hook_recorded_without_its_execute_bit_turns_the_check_red`,
+  `a_repository_without_rust_has_its_hooks_checked_by_the_fleet`.
