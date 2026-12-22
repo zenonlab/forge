@@ -933,7 +933,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             }
         });
         std::thread::spawn(move || {
-            let _ = tx.send(Some(child.wait().map(|st| st.code().unwrap_or(1)).unwrap_or(1)));
+            let _ = tx.send(Some(forge_os::ended("cargo", child.wait())));
         });
         let mut last_turn = Instant::now();
         let mut grace_used = false;

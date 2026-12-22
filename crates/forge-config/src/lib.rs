@@ -138,7 +138,8 @@ fn words(key: &str, v: &str) -> Result<Vec<String>, String> {
     Ok(w)
 }
 
-fn env_key(k: &str) -> String {
+/// The variable that overrides key `k` for one run. A caller that wants a bare forge removes it for EVERY key of `KEYS`.
+pub fn env_key(k: &str) -> String {
     format!("FORGE_{}", k.to_ascii_uppercase().replace('-', "_"))
 }
 

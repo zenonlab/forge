@@ -16,6 +16,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod ended;
+pub use ended::{ended, run};
 pub use forge_decide::Reading;
 
 /// Seconds since 1970.
@@ -678,12 +680,6 @@ pub fn hand_down(vars: &[(&'static str, String)]) -> Vec<(&'static str, String)>
         }
     }
     env
-}
-
-/// Runs one command to its end in `dir` (stdio inherited), its exit code or why it could not start.
-pub fn run(words: &[String], dir: &Path) -> Result<i32, String> {
-    let (program, args) = words.split_first().ok_or("empty command")?;
-    Command::new(program).args(args).current_dir(dir).stdin(Stdio::null()).status().map(|s| s.code().unwrap_or(1)).map_err(|e| format!("cannot start {program} ({e})"))
 }
 
 /// Stops the child's whole tree, and only it.

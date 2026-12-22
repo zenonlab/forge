@@ -37,11 +37,11 @@ fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
 }
 
 /// The forge under test, in `dir`, on a BARE machine: no machine file, none of the caller's settings.
-/// ⚠️ WSLENV too: under `forge test` it already names FORGE_LOCK_HELD, which hid a lost name (CI, 06/12/2026).
+/// ⚠️ WSLENV too (it names FORGE_LOCK_HELD, 06/12/2026); EVERY key, never a list: FORGE_NAME of the mutation bench went in (22/12).
 fn bare(dir: &Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_forge"));
     c.current_dir(dir).env("FORGE_MACHINE_CONF", dir.join("no-machine-file")).env("ADMIT_MACHINE_CONF", dir.join("no-admit-file")).env("ADMIT_LEDGER", dir.join("admit-ledger"));
-    for k in ["FORGE_TARGET", "FORGE_BUDGET_S", "FORGE_FLOOR_DISK_MB", "FORGE_EVICT_ROOT", "FORGE_LOCK", "WSLENV", "ADMIT_CORES"] {
+    for k in forge_config::KEYS.iter().map(|k| forge_config::env_key(k)).chain(["WSLENV", "ADMIT_CORES"].map(String::from)) {
         c.env_remove(k);
     }
     c

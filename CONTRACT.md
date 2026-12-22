@@ -35,7 +35,9 @@ changing its clause in the same commit.
   again ("still does not exist after bring-drive", 4). Test:
   `door::a_missing_drive_is_brought_back_by_the_machine_command_only_when_memory_allows` (Windows).
 - F4. cargo runs in `workdir` with CARGO_TARGET_DIR, TEMP, TMP and TMPDIR set; its exit code passes
-  through. Proven by every project's build (journal lines `cargo ... => <code>`).
+  through; killed by a signal (Unix) it answers 128 + the signal and says so by name, never a silent 1
+  (`forge_os::ended`, the decision is admit's). Proven by every project's build (journal lines `cargo ... => <code>`),
+  tests `a_command_answers_its_code_and_a_signal_never_answers_one`, `no_source_of_forge_reads_an_end_by_hand`.
 - F5. Over `budget-s`: cargo's own process tree is stopped (Windows `taskkill /T`, Unix its process
   group), "OVER BUDGET: cargo <args> ran past N s; its own process tree was stopped", 6. Never a wide
   kill. Test: `door::over_budget_stops_cargo_and_exits_6_with_the_former_message`. Time spent waiting at
