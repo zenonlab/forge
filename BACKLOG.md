@@ -35,7 +35,7 @@ sleeps on it.
       forge.conf to the PC's machine file (same values): a 3 GB floor starved the 2 GB bench VM forever.
 
 ## 00. ONE door for every framework (operator, 06/12/2026), FIRST
-- [ ] NO FRAMEWORK FIGHTS ANOTHER (operator 23/12: « is everything really well built in the whole ecosystem, does any
+- [x] NO FRAMEWORK FIGHTS ANOTHER (operator 23/12: « is everything really well built in the whole ecosystem, does any
       framework conflict with another, above all on memory »): one audit of admit, forge, assay, stack, ctxroute,
       safe-growth, the bench and the local AI, each question answered by a measure and not by a doc: (a) every heavy
       launch goes through admit, on Windows and in WSL; (b) one ledger, one floor, one rank order, and every pinned
@@ -50,6 +50,19 @@ sleeps on it.
       (d) DONE 23/12: the memory kept for the human had two sources that disagreed (Linux: forge 256, admit up to 3072);
       `floor-ram-mb` left forge, admit's `floor-mb` is the one reserve (CONTRACT F18). (b) DONE 23/12: one ledger, one
       floor, one rank order, forge pins the published admit, the running sentinel is the published one.
+      (c) DONE 23/12, measured with a build running: the door says 10,239 MB left, Windows 10,287 MB of commit; the two
+      leases (WSL build zone 3,821 MB, RAM drive's build directories 2,362 MB) « may still take 0 MB »: held memory is
+      only in the system's figure, a promise only in the ledger. (a) DONE 23/12, by the `heavy-door` gate of every house
+      repository (admit, assay, the bench, forge, ctxroute, safe-growth and the shell's), no exception in force; the
+      local AI by its own test. The hand-run scripts of the model server were a real hole: eight kept the program in a
+      variable and the guard read only names written where they start; it follows the variable since 23/12 (assay,
+      `a_heavy_program_kept_in_a_variable_is_red_where_it_starts`). (e) scripts: `assay
+      locks` R4 refuses two orders, in every repository. Programs: a build takes forge's places THEN the door's machine
+      lock, and the door takes no other lock and runs no command under its own (read, not played).
+- [ ] THE FRAME INTERPOLATOR OF THE LOCAL AI STARTS BESIDE THE DOOR (found 23/12 by the audit above): the video chain
+      starts it while the next clip renders, and that render holds « whatever fits »: sent through the door as it is, it
+      would wait for the very job it belongs to. Close: its memory measured once with a real clip, then counted in the
+      video job's own need (or declared as part of it), and the local AI's door test names it.
 - [ ] DETACHED RUNS (operator 18/12: « no friction left »): `forge --detach <cargo args>` starts the command as a job of
       the machine (its own process group, output in the job's file, verdict written when it ends) and prints its id;
       `forge --wait <id>` blocks on the job's END (kernel, never a poll) and prints its verdict and the tail. Measured
