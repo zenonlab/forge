@@ -38,11 +38,18 @@ fn place_note(lock: &str, i: usize) -> PathBuf {
     shared_file(&format!("{}.note", place_name(lock, i)))
 }
 
-/// Removes the place notes of the arbiter `lock`: for an arbiter that is over (a test's own), never the machine's.
+/// Removes the place notes and the lock files of the arbiter `lock`: for an arbiter that is over (a test's own), never the machine's.
 pub fn forget_notes(lock: &str) {
     for i in 0..places() {
         let _ = std::fs::remove_file(place_note(lock, i));
+        // Unix: a kernel lock is a FILE too (Windows' mutexes leave nothing). The public CI said it, 2026-12-23.
+        #[cfg(unix)]
+        for name in [place_name(lock, i), running_name(lock, i)] {
+            let _ = std::fs::remove_file(unix_lock_path(&name));
+        }
     }
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(unix_lock_path(lock));
 }
 
 /// Writes a shared file another user may have created. ⚠️ Unix: an EXISTING file is opened WITHOUT O_CREAT
@@ -253,6 +260,9 @@ mod tests {
         drop(place);
         super::forget_notes(&lock);
         assert!(!note.exists(), "{}", note.display());
+        // Every file named after it, the lock files of Unix included.
+        let left: Vec<_> = std::fs::read_dir(note.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().contains(&lock)).collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
     }
 
     /// THE TRINITY, rule 3: a wait for a place ends at its limit while the place stays held, and at once when the
