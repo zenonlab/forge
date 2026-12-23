@@ -32,6 +32,13 @@ changing its clause in the same commit.
   `forge-decide::a_build_sets_aside_the_disk_its_last_one_wrote_never_the_biggest_ever`,
   `forge-decide::a_stopped_build_with_fewer_jobs_asks_the_same_ceiling_again`,
   `needs::a_build_keeps_what_it_wrote_to_the_ram_disk_until_one_is_stopped_at_its_ceiling`.
+  Each job is reserved, and given, the memory one job was measured to take: a whole peak caps them only when it holds
+  more than its own RAM disk, and a disk cut to the room left there is never taken off it (2026-12-23: a guessed disk
+  bigger than the whole gave twelve jobs the memory of one). Test:
+  `forge-decide::every_job_is_given_the_memory_one_job_was_measured_to_take`.
+  A build STARVED under its ceiling (file pages dropped and read again, almost no CPU) is not killed by the kernel: a
+  runner that alone sees its scope MUST end it with `ceiling-exit`, so it starts again with more room; on native
+  Linux F2c reads it from PSI.
 - F2c. Memory pressure (memory left under admit's `floor-mb`, or Linux PSI full avg10 above 1 %): the youngest
   build gives way ("GAVE WAY: ...", its tree stopped, admitted again with the same jobs, or half alone);
   an older one keeps its work; alone with 1 job = cut (7) only when full avg10 stays at 60 % for 30 s
@@ -106,7 +113,10 @@ changing its clause in the same commit.
   counted inside its own ceiling). After a successful build the report IS the measure: never `took / jobs`,
   which holds that disk (a 12-core machine built on one job). The disk is NEVER asked up front: the ceiling's
   floor is the jobs alone, its top leaves room for the disk, and the kernel ceiling bounds the build (under-asking
-  is safe, over-asking refused builds that fit). The runner also reports on its `ceiling-exit` code: a build killed
+  is safe, over-asking refused builds that fit). One weight is KNOWN, never guessed: what a door job named by `needs`
+  held, when it is gone, is read back before cargo starts; it is in the floor (`with_read_back`, learnt from the last
+  build that read it back, tests `what_must_be_read_back_is_in_the_floor_above_the_jobs`,
+  `needs::a_zone_to_read_back_weighs_in_the_first_ceiling_asked`). The runner also reports on its `ceiling-exit` code: a build killed
   AT its ceiling grows the disk part by what the disk took there (twice), the jobs by what was left, never the
   disk counted as jobs. The first report replaces a per-job need measured without one. `ram-disk-free-mb` = the room that disk has left once the build is over (its size cap minus what
   it holds), kept as the LATEST value: every admission asks at most that room for the disk (`bounded_by_disk`),
@@ -221,7 +231,9 @@ changing its clause in the same commit.
   `a_repository_without_rust_has_its_hooks_checked_by_the_fleet`.
 - F23. A build with nothing to recompile never asks a compilation's memory (2026-12-22: a bench step with 0 units to
   rebuild asked 3.6 GB, a neighbour's build zone was written out then read back, twice in one bench). Nothing to
-  recompile = same key as the last successful build, no newer source, artifacts in place (`nothing_to_rebuild`). Such
+  recompile = same key as the last successful build, no newer source, artifacts in place (`nothing_to_rebuild`); a
+  runner's are in place only while every door job named by `needs` is held (`all_held`: a zone given back must be read
+  back, test `needs::a_build_whose_needed_lease_is_gone_asks_the_full_need_at_once`). Such
   a build asks the project's IDLE need, measured by its own earlier idle builds and kept apart (`<project>.idle`);
   never measured or not smaller = the full need (`idle_applies`). A wrong guess costs one restart, never a failure:
   stopped at its idle ceiling, the build starts again with the full need (`idle_after_hit`). A build that recompiled

@@ -37,9 +37,18 @@ pub fn nothing_to_rebuild(prev: Option<(&str, u128)>, key: &str, newest: Option<
 }
 
 /// Whether the artifacts of the last build can be there: its directory holds files, or the park holds them. A runner
-/// keeps its own where forge cannot look: believed, a wrong guess costs one turn (`idle_after_hit`).
-pub fn artifacts_present(runner: bool, directory_empty: bool, parked: bool) -> bool {
-    runner || !directory_empty || parked
+/// keeps its own where forge cannot look: believed as long as every door job this project `needs` is held (`leased`,
+/// `all_held`: the lease of its build zone IS the zone), a wrong guess then costs one turn (`idle_after_hit`). A lease gone
+/// = the zone was given back: a full build is asked at once (2026-12-23: asked as idle, stopped, started again, 6 s lost
+/// at each bench after a zone was given back).
+pub fn artifacts_present(runner: bool, leased: bool, directory_empty: bool, parked: bool) -> bool {
+    if runner { leased } else { !directory_empty || parked }
+}
+
+/// Every name of `needs` is among the door's jobs `held` now. No name = nothing to miss. `None` = the door could not be
+/// read: believed held, a wrong guess costs one turn, never a failure (`artifacts_present`).
+pub fn all_held(needs: &[String], held: Option<&[String]>) -> bool {
+    held.is_none_or(|held| needs.iter().all(|n| held.contains(n)))
 }
 
 /// What decides the units cargo compiles, from a build's arguments: the verb (`test` and `build --tests` compile the
@@ -167,10 +176,21 @@ mod waste_tests {
     }
 
     #[test]
-    fn artifacts_are_missing_only_from_an_empty_directory_with_no_park_and_no_runner() {
-        for (runner, empty, parked) in (0..8).map(|i| (i & 1 != 0, i & 2 != 0, i & 4 != 0)) {
-            assert_eq!(artifacts_present(runner, empty, parked), (runner, empty, parked) != (false, true, false), "{runner} {empty} {parked}");
+    fn artifacts_are_missing_from_an_empty_directory_with_no_park_or_a_runner_whose_zone_was_given_back() {
+        for (leased, empty, parked) in (0..8).map(|i| (i & 1 != 0, i & 2 != 0, i & 4 != 0)) {
+            assert_eq!(artifacts_present(false, leased, empty, parked), (empty, parked) != (true, false), "{leased} {empty} {parked}");
+            assert_eq!(artifacts_present(true, leased, empty, parked), leased, "a runner: {leased} {empty} {parked}");
         }
+    }
+
+    #[test]
+    fn a_needed_door_job_is_held_only_under_its_exact_name_and_every_one_counts() {
+        let names = |l: &[&str]| l.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert!(all_held(&[], Some(&[])), "a project that needs nothing misses nothing");
+        assert!(all_held(&names(&["zone"]), Some(&names(&["other", "zone"]))));
+        assert!(!all_held(&names(&["zone"]), Some(&names(&["zone 2"]))), "never a part of a name");
+        assert!(!all_held(&names(&["zone", "disk"]), Some(&names(&["zone"]))), "every one of them");
+        assert!(all_held(&names(&["zone"]), None), "an unreadable door never costs a whole compilation's memory");
     }
 
     #[test]

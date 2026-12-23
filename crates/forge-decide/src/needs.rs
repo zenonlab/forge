@@ -26,23 +26,31 @@ impl Need {
     /// its in-ceiling RAM disk once, on top of the jobs.
     /// ⚠️ NOT jobs × per job alone: measured 06/12/2026, assay reserved 6.3 GB that way for a build that took a
     /// few hundred MB, and a 4th project waited for RAM nobody used.
+    /// 🛑 A whole that does not even hold its own RAM disk is no measure of the jobs (both are guesses made at a ceiling,
+    /// `grown_need`): it caps nothing, each job counts its measured cost. 2026-12-23: it capped 12 jobs at ONE job's
+    /// memory; they shared 2 GB, reading their own files back for 4 minutes with 6.5 GB free.
     pub fn reserve(self, jobs: u32) -> u64 {
+        let asked = self.per_job_mb.saturating_mul(u64::from(jobs.max(1))).saturating_add(self.inside_mb);
+        if self.whole_mb <= self.inside_mb {
+            return asked;
+        }
         let least = self.per_job_mb.saturating_add(self.inside_mb);
-        (self.per_job_mb.saturating_mul(u64::from(jobs.max(1))).saturating_add(self.inside_mb)).min(self.whole_mb.max(least)).max(least)
+        asked.min(self.whole_mb.max(least))
     }
 }
 
 /// The need as the NEXT build can really use it: its in-ceiling RAM disk can never grow by more than the room
 /// that disk had left after the last successful build (`free_mb`, reported by the runner: a tmpfs is capped by its
-/// own size, so pages beyond it cannot exist). The cut comes off the whole too, never below one job and the disk.
+/// own size, so pages beyond it cannot exist). The whole is left as it is: it only caps the jobs (`reserve`).
+/// 🛑 NEVER take the cut off the whole: the disk's figure may be a guess (doubled at a ceiling, 19 844 MB for a whole of
+/// 13 438), so what is left says nothing of the jobs. 2026-12-23: twelve jobs were given the memory of one.
 /// ⚠️ The STORED need is never lowered by this (measured_need keeps the biggest growth: an emptied disk refills).
 /// Paid 08/12/2026: a `cargo test` right after a full build asked its 3 607 MB of tmpfs growth again while that
 /// tmpfs, already full of the build, had 2 538 MB left: refused by the memory door three benches in a row.
 pub fn bounded_by_disk(need: Need, free_mb: Option<u64>) -> Need {
     match free_mb {
         Some(free) if free < need.inside_mb => {
-            let cut = need.inside_mb - free;
-            Need { per_job_mb: need.per_job_mb, whole_mb: need.whole_mb.saturating_sub(cut).max(need.per_job_mb.saturating_add(free)), inside_mb: free }
+            Need { whole_mb: need.whole_mb.max(need.per_job_mb.saturating_add(free)), inside_mb: free, ..need }
         }
         _ => need,
     }
@@ -128,6 +136,17 @@ pub fn ceiling(need: Option<Need>, reserved_mb: u64, room_mb: u64) -> (u64, u64)
         }
         None => (UNMEASURED_JOB_MB.max(CEILING_FLOOR_MB), room_mb.max(UNMEASURED_JOB_MB)),
     }
+}
+
+/// The range of a build that must first READ BACK what a door job it `needs` held (`read_back_mb`, `None` = nothing to
+/// read back): that weight is KNOWN and written before cargo starts, so it is in the floor, above the jobs' part (one
+/// unmeasured job at least, what the runner keeps for cargo). 🛑 2026-12-23: a zone given back weighed 3 906 MB, the floor
+/// held the jobs alone (2 886 MB), the door gave that floor: stopped before any work, started again. Never the GUESS of what a
+/// build will write (`ceiling`): that one stays out of the floor.
+pub fn with_read_back((min_mb, max_mb): (u64, u64), read_back_mb: Option<u64>) -> (u64, u64) {
+    let Some(back) = read_back_mb.filter(|b| *b > 0) else { return (min_mb, max_mb) };
+    let min = back.saturating_add(min_mb.max(UNMEASURED_JOB_MB));
+    (min, max_mb.max(min))
 }
 
 /// The range asked again after a build failed AT `hit_mb` (this run): its floor is half as much again as the
@@ -367,6 +386,16 @@ mod ceiling_tests {
         assert!(above_hit((1, 2), Some((u64::MAX, 1)), 1).0 == u64::MAX, "never an overflow");
     }
 
+    #[test]
+    fn what_must_be_read_back_is_in_the_floor_above_the_jobs() {
+        assert_eq!(with_read_back((2_886, 26_876), None), (2_886, 26_876), "nothing to read back: unchanged");
+        assert_eq!(with_read_back((2_886, 26_876), Some(0)), (2_886, 26_876));
+        assert_eq!(with_read_back((2_886, 26_876), Some(3_906)), (6_792, 26_876), "the zone, then the jobs");
+        assert_eq!(with_read_back((721, 26_876), Some(3_906)), (4_930, 26_876), "one job: cargo still has its margin");
+        assert_eq!(with_read_back((721, 1_442), Some(3_906)), (4_930, 4_930), "a max under the floor rises to it");
+        assert_eq!(with_read_back((1, 2), Some(u64::MAX)).0, u64::MAX, "never an overflow");
+    }
+
     /// Fewer jobs at the same ceiling is another attempt: asked there, never above what the machine just had.
     #[test]
     fn a_stopped_build_with_fewer_jobs_asks_the_same_ceiling_again() {
@@ -512,7 +541,7 @@ mod ceiling_tests {
         assert_eq!(n.reserve(1), 3_400, "one job and the disk");
         assert_eq!(n.reserve(3), 5_000, "the disk once, not three times");
         assert_eq!(n.reserve(12), 9_241, "never past the measured whole");
-        assert_eq!(Need { per_job_mb: 800, whole_mb: 1_000, inside_mb: 2_600 }.reserve(4), 3_400, "never under one job and the disk");
+        assert_eq!(Need { per_job_mb: 800, whole_mb: 1_000, inside_mb: 2_600 }.reserve(4), 5_800, "a whole under its own disk is no measure: each job counts (2026-12-23)");
         // 5 085 MB of room: the disk first, then 3 jobs of 800 (counted per job it would have been 1).
         assert_eq!(admit(5_085, 0, Some(n), 12), Admit::Start { jobs: 3 });
         assert_eq!(admit(5_085, 0, Some(Need { inside_mb: 0, ..n }), 12), Admit::Start { jobs: 6 });
@@ -565,13 +594,30 @@ mod ceiling_tests {
     fn a_ram_disk_never_asks_more_than_the_room_it_has_left() {
         let n = Need { per_job_mb: 274, whole_mb: 9_241, inside_mb: 3_607 };
         // 08/12/2026 measured: 2 538 MB left in the coquille's tmpfs after a full build.
-        assert_eq!(bounded_by_disk(n, Some(2_538)), Need { per_job_mb: 274, whole_mb: 8_172, inside_mb: 2_538 });
+        assert_eq!(bounded_by_disk(n, Some(2_538)), Need { per_job_mb: 274, whole_mb: 9_241, inside_mb: 2_538 });
         assert_eq!(bounded_by_disk(n, Some(2_538)).reserve(1), 2_812, "the cargo test after the build: one job and the room left");
         // More room than the learned growth, or nothing reported: the need as stored (an emptied disk refills).
         assert_eq!(bounded_by_disk(n, Some(6_144)), n);
         assert_eq!(bounded_by_disk(n, None), n);
         // A full disk: the jobs alone, the whole never under one job.
-        assert_eq!(bounded_by_disk(Need { per_job_mb: 500, whole_mb: 600, inside_mb: 3_000 }, Some(0)), Need { per_job_mb: 500, whole_mb: 500, inside_mb: 0 });
+        assert_eq!(bounded_by_disk(Need { per_job_mb: 500, whole_mb: 600, inside_mb: 3_000 }, Some(0)), Need { per_job_mb: 500, whole_mb: 600, inside_mb: 0 });
+        assert_eq!(bounded_by_disk(Need { per_job_mb: 500, whole_mb: 600, inside_mb: 3_000 }, Some(200)).whole_mb, 700);
+    }
+
+    /// 2026-12-23, the coquille's own figures: twelve jobs reserved ONE job's memory (2 960 MB), the door gave the build
+    /// 2 GB beside its zone, and the compilers read their own files back for minutes with 6.5 GB free.
+    #[test]
+    fn every_job_is_given_the_memory_one_job_was_measured_to_take() {
+        let stored = Need { per_job_mb: 721, whole_mb: 13_438, inside_mb: 19_844 };
+        let now = admitted_need(Some(stored), false, disk_ahead(Some(2_239), None)).unwrap();
+        assert_eq!(now.reserve(12), 12 * 721 + 2_239);
+        assert_eq!(ceiling(Some(now), now.reserve(6), 0).0, 6 * 721, "what the door must give cargo at least");
+        assert_eq!(admit(7_191, 0, Some(now), 12), Admit::Start { jobs: 6 }, "as many jobs as the room holds");
+        assert_eq!(stored.reserve(2), 2 * 721 + 19_844, "a whole under its own disk caps nothing");
+        assert_eq!(Need { per_job_mb: 500, whole_mb: 3_000, inside_mb: 3_000 }.reserve(2), 4_000);
+        let measured = Need { per_job_mb: 500, whole_mb: 4_000, inside_mb: 1_000 };
+        assert_eq!((measured.reserve(2), measured.reserve(12)), (2_000, 4_000), "a measured peak still caps");
+        assert_eq!(Need { per_job_mb: 500, whole_mb: 1_100, inside_mb: 1_000 }.reserve(12), 1_500, "one job at least");
     }
 
     /// A runner's report is read whole or refused whole, and its process peak IS one job's cost.

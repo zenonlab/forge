@@ -90,6 +90,19 @@ pub fn write_disk_wrote(project: &str, wrote_mb: Option<u64>) {
     }
 }
 
+/// What a build of `project` must read back before cargo starts (MB): the weight its last build started without the door
+/// jobs it `needs` wrote, while one of them is gone; `None` = all held, or never seen (one turn then teaches it).
+pub fn read_back_due(project: &str, needs: &[String]) -> Option<u64> {
+    if crate::door_holds(needs) {
+        return None;
+    }
+    std::fs::read_to_string(need_file(&format!("{project}.readback"))).ok()?.trim().parse().ok()
+}
+
+pub fn write_read_back(project: &str, mb: u64) {
+    write_shared(&need_file(&format!("{project}.readback")), &format!("{mb}\n"));
+}
+
 /// The need a build of `project` asks the door NOW: none while it is provisional (measured crowded: alone, as
 /// unmeasured), else the stored need, its RAM disk bounded by the room that disk has left (`forge_decide::admitted_need`). ⚠️ Every ADMISSION reads this; the stored need (read_need) is
 /// only for measuring and growing it, never lowered by the bound.

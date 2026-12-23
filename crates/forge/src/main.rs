@@ -122,7 +122,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
     // PARK first: the whole build directory as it was evicted (only what changed was written there).
     let parked = s.park.as_deref().map(|p| Path::new(p).join(&s.name)).filter(|p| empty && p.join(forge_decide::PARK_MARK).is_file());
     // The need this build asks: its IDLE one when it has nothing to recompile as far as forge can tell, else the full one.
-    let holds_artifacts = forge_decide::artifacts_present(s.runner.is_some(), empty, parked.is_some());
+    let holds_artifacts = forge_decide::artifacts_present(s.runner.is_some(), forge_os::door_holds(&s.needs), empty, parked.is_some());
     let last = forge_os::read_last_build(&s.name);
     let idle_need = forge_os::idle_name(&s.name);
     let unchanged = forge_decide::nothing_to_rebuild(last.as_ref().map(|(k, t)| (k.as_str(), *t)), &key, newest_at_start.as_ref().map(|n| n.0), holds_artifacts);
@@ -241,7 +241,10 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // ⚠️ The door is asked WITHOUT waiting first: forge's arithmetic and the door's may disagree (the door
         // also counts a WSL VM inside vmmemWSL), and a silent wait there held the place for 18 min behind an
         // idle bench VM (2026-12-07). Refused ⇒ SAID, make-room run while the door still refuses, then wait.
-        adm.ceiling = forge_decide::above_hit(adm.ceiling, last_hit, adm.jobs);
+        // A door job it needs is gone: what that job held is read back first, and weighs in the floor.
+        let zone_gone = !forge_os::door_holds(&s.needs);
+        let back = forge_os::read_back_due(&s.name, &s.needs);
+        adm.ceiling = forge_decide::above_hit(forge_decide::with_read_back(adm.ceiling, back), last_hit, adm.jobs);
         let asked = forge_os::start(&job, adm.ceiling, beside, s.priority, false, adm.jobs, &needs, program, &args, &work, &env, wsl_unit.as_deref());
         let started = match asked {
             // ⚠️ Cores held by builds or work at least as important: WAIT for them (the kernel wakes the door at their
@@ -281,7 +284,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                     // Unmeasured: the ceiling does not shrink with the jobs, so it halves as before.
                     let (need, half) = (forge_os::need_now(&need_of), adm.jobs / 2);
                     let door = |j: u32| match need {
-                        Some(n) => forge_os::door_fits(forge_decide::ceiling(Some(n), n.reserve(j), 0).0.saturating_add(beside)),
+                        Some(n) => forge_os::door_fits(forge_decide::with_read_back(forge_decide::ceiling(Some(n), n.reserve(j), 0), back).0.saturating_add(beside)),
                         None => j <= half,
                     };
                     if let Some(fewer) = forge_decide::fewer_jobs(adm.jobs, door) {
@@ -455,6 +458,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 // What its RAM disk took when it was stopped (the runner reports it on its ceiling-exit too): that
                 // part grows the disk, never the jobs (forge_decide::grown_need).
                 let disk_at_hit = std::fs::read_to_string(&report).ok().and_then(|t| forge_decide::parse_report(&t).ok()).and_then(|r| r.ram_disk_mb);
+                if zone_gone && let Some(mb) = disk_at_hit {
+                    forge_os::write_read_back(&s.name, mb);
+                }
                 if need_of == idle_need {
                     // It had something to do after all (or its tests took more): the full need, all its jobs. That
                     // need itself did not fail: never grown here.
@@ -516,6 +522,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 }
                 if let Some(mb) = forge_decide::disk_written(code, reported) {
                     forge_os::write_disk_wrote(measures, Some(mb));
+                    if zone_gone {
+                        forge_os::write_read_back(&s.name, mb);
+                    }
                 }
                 // The room its RAM disk has left: the bound of the next build's disk (always the latest, never a maximum).
                 if code == 0

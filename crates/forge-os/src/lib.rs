@@ -263,6 +263,12 @@ pub fn door_fits(mb: u64) -> bool {
     admit::check(mb).is_ok()
 }
 
+/// Every door job named in `needs` is held right now (`forge_decide::all_held`).
+pub fn door_holds(needs: &[String]) -> bool {
+    let held = admit::settings().ok().map(|s| admit::holders(&s).into_iter().map(|h| h.name).collect::<Vec<_>>());
+    forge_decide::all_held(needs, held.as_deref())
+}
+
 /// What the memory door promised to jobs that are NOT builds (a bench VM, local AI) and they may still take (MB).
 /// ⚠️ Builds are excluded: the arbiter counts them itself (still_reserved). A door it cannot read counts 0 here,
 /// and the door itself then refuses by name: never a guess made twice.

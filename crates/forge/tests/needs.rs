@@ -55,6 +55,38 @@ fn a_build_with_nothing_to_recompile_never_asks_a_compilations_memory() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A runner's build zone lives under a door lease (`needs`): the lease gone, the zone has to be read back, so the full
+/// need is asked at once. 2026-12-23: asked as idle, the build was stopped, then started again (6 s lost). Sabotage:
+/// `artifacts_present` believing every runner.
+#[test]
+fn a_build_whose_needed_lease_is_gone_asks_the_full_need_at_once() {
+    let (d, lock) = runner_project("lease-gone", "needs a zone nobody holds");
+    let first = forge(&d, &["eater"], &[(ROLE, NOTHING)]);
+    assert_eq!(first.status.code(), Some(0), "{}", said(&first));
+    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 200, whole_mb: 2_000, inside_mb: 0 });
+    let second = forge(&d, &["eater"], &[(ROLE, NOTHING)]);
+    assert_eq!(second.status.code(), Some(0), "{}", said(&second));
+    assert!(!said(&second).contains("nothing to recompile as far"), "{}", said(&second));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// What a zone given back weighs is asked from the first turn: here more than any machine has, so the build is refused
+/// instead of starting under a ceiling the zone alone fills (2026-12-23). The same project that needs no door job starts.
+/// Sabotage: `with_read_back` left out of the ceiling asked.
+#[test]
+fn a_zone_to_read_back_weighs_in_the_first_ceiling_asked() {
+    const ZONE: &str = "report:process-peak-mb 40;ram-disk-mb 9999999;ram-disk-free-mb 9999999;rebuilt-units 2";
+    for (tag, extra, starts) in [("back-gone", "needs a zone nobody holds", false), ("back-none", "", true)] {
+        let (d, _lock) = runner_project(tag, extra);
+        std::fs::write(d.join("no-admit-file"), "wait-limit-s 1\n").unwrap();
+        let first = forge(&d, &["eater"], &[(ROLE, ZONE)]);
+        assert_eq!(first.status.code(), Some(0), "{tag}: {}", said(&first));
+        let second = forge(&d, &["eater"], &[(ROLE, ZONE)]);
+        assert_eq!(second.status.code() == Some(0), starts, "{tag}: {}", said(&second));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
 /// The guess was wrong: stopped at the idle ceiling, it starts again with the full need, which is not grown.
 #[test]
 fn an_idle_build_stopped_at_its_ceiling_starts_again_with_the_full_need() {
