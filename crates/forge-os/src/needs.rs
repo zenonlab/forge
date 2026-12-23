@@ -55,6 +55,16 @@ pub fn write_last_build(project: &str, key: &str, newest_ms: u128) {
     write_shared(&need_file(&format!("{project}.last")), &format!("{newest_ms}\t{key}\n"));
 }
 
+/// The newest source of a project at its last green build of EVERY release binary (`<project>.release`), what
+/// `--install` may trust beside the file times (`forge_decide::stale_install`).
+pub fn read_release_seen(project: &str) -> Option<u128> {
+    std::fs::read_to_string(need_file(&format!("{project}.release"))).ok()?.trim_end().parse().ok()
+}
+
+pub fn write_release_seen(project: &str, newest_ms: u128) {
+    write_shared(&need_file(&format!("{project}.release")), &format!("{newest_ms}\n"));
+}
+
 /// The room a project's in-ceiling RAM disk had left after its last successful build (runner's
 /// `ram-disk-free-mb`), kept beside its need. The LATEST value, never a maximum: it is a bound, not a need.
 pub fn read_disk_free(project: &str) -> Option<u64> {

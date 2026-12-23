@@ -277,9 +277,12 @@ pub fn aside_name(file: &str, tag: &str) -> String {
 /// test build of the new sources, then `--install` copied the release binary of the hour before, without a
 /// word; the new gates were "unknown". WARNING: never install a binary older than its sources: the fix is
 /// `forge build --release` first, never a skipped check.
-pub fn stale_install(built_ms: u128, newest: Option<(u128, &str)>) -> Option<String> {
+/// `seen_ms` = the newest source cargo had before it when it last found EVERY release binary up to date
+/// (`builds_every_release_binary`). A test file or a lock line that enters no binary leaves the file's time where it was:
+/// 2026-12-18 and 2026-12-23, the build this message asks for was a no-op and the install stayed refused forever.
+pub fn stale_install(built_ms: u128, seen_ms: Option<u128>, newest: Option<(u128, &str)>) -> Option<String> {
     match newest {
-        Some((ms, path)) if ms > built_ms => Some(format!("the release binary is older than {path} (forge build --release first)")),
+        Some((ms, path)) if ms > built_ms.max(seen_ms.unwrap_or(0)) => Some(format!("the release binary is older than {path} (forge build --release first)")),
         _ => None,
     }
 }
@@ -382,11 +385,18 @@ mod install_tests {
 
     #[test]
     fn a_binary_older_than_a_source_is_never_installed() {
-        let why = stale_install(1_000, Some((1_001, "src/lib.rs"))).expect("a source written after the build: refused");
+        let why = stale_install(1_000, None, Some((1_001, "src/lib.rs"))).expect("a source written after the build: refused");
         assert!(why.contains("src/lib.rs") && why.contains("forge build --release"), "{why}");
-        assert_eq!(stale_install(1_000, Some((1_000, "src/lib.rs"))), None, "same instant: the build saw it");
-        assert_eq!(stale_install(1_000, Some((999, "src/lib.rs"))), None, "older source: installed");
-        assert_eq!(stale_install(1_000, None), None, "no source found: installed");
+        assert_eq!(stale_install(1_000, None, Some((1_000, "src/lib.rs"))), None, "same instant: the build saw it");
+        assert_eq!(stale_install(1_000, None, Some((999, "src/lib.rs"))), None, "older source: installed");
+        assert_eq!(stale_install(1_000, None, None), None, "no source found: installed");
+    }
+
+    #[test]
+    fn a_source_cargo_already_judged_never_blocks_an_install() {
+        assert_eq!(stale_install(1_000, Some(2_000), Some((2_000, "tests/cli.rs"))), None, "cargo saw it and kept the binary");
+        assert!(stale_install(1_000, Some(2_000), Some((2_001, "tests/cli.rs"))).is_some(), "written after cargo looked");
+        assert_eq!(stale_install(3_000, Some(2_000), Some((2_500, "src/lib.rs"))), None, "the binary itself is younger");
     }
 }
 

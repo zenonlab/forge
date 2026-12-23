@@ -228,3 +228,8 @@ changing its clause in the same commit.
   anything never writes the idle need. Tests: `forge-decide::nothing_to_rebuild_needs_the_same_key_no_newer_source_and_the_artifacts`,
   `an_idle_need_is_asked_only_when_measured_and_smaller`, `needs::a_build_with_nothing_to_recompile_never_asks_a_compilations_memory`,
   `needs::an_idle_build_stopped_at_its_ceiling_starts_again_with_the_full_need`.
+- F24. An install is refused only for a source cargo has NOT judged (2026-12-23). A binary older than a source is stale,
+  unless a green release build of the WHOLE project (`builds_every_release_binary`: a closed list of arguments, no part
+  chosen) started with that source already there: cargo then said it enters no binary (a test file, a lock line). The
+  newest source that build saw is kept as `<project>.release`. Tests: `a_source_cargo_already_judged_never_blocks_an_install`,
+  `only_a_whole_release_build_vouches_for_every_binary`, `needs::an_install_trusts_a_whole_release_build_that_had_nothing_to_rebuild`.

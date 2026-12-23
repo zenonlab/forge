@@ -544,6 +544,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                         journal(s, &l);
                     }
                     forge_os::write_last_build(&s.name, &key, *newest);
+                    if forge_decide::builds_every_release_binary(cargo_args, &std::fs::read_to_string(work.join("Cargo.toml")).unwrap_or_default()) {
+                        forge_os::write_release_seen(&s.name, *newest);
+                    }
                 }
                 break code;
             }

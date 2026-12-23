@@ -108,6 +108,33 @@ fn a_build_keeps_what_it_wrote_to_the_ram_disk_until_one_is_stopped_at_its_ceili
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A source younger than the binary blocks `--install` until a WHOLE release build has seen it, even one that had
+/// nothing to rebuild (2026-12-23: a test file edited after the build, the install refused forever). Sabotage: the
+/// stamp never written, or written by a build of one package.
+#[test]
+fn an_install_trusts_a_whole_release_build_that_had_nothing_to_rebuild() {
+    let (d, lock) = (scratch("vouch"), lock_name("vouch"));
+    let me = std::env::current_exe().unwrap();
+    conf(&d, &d.join("t"), &lock, &format!("runner {} --exact --quiet eater --", me.display()));
+    let (built, dest) = (d.join("t").join("release"), d.join("out"));
+    std::fs::create_dir_all(&built).unwrap();
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(built.join(format!("tool{}", std::env::consts::EXE_SUFFIX)), "new").unwrap();
+    std::fs::write(d.join("lib.rs"), "// a test file edited after the build\n").unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(5);
+    std::fs::File::options().write(true).open(d.join("lib.rs")).unwrap().set_modified(later).unwrap();
+    let install = || forge(&d, &["--install", "tool", dest.to_str().unwrap()], &[]);
+    for (args, code) in [(vec!["build", "--release", "-p", "x"], 4), (vec!["build", "--release"], 0)] {
+        let b = forge(&d, &args, &[(ROLE, NOTHING)]);
+        assert_eq!(b.status.code(), Some(0), "{args:?}: {}", said(&b));
+        let o = install();
+        assert_eq!(o.status.code(), Some(code), "after {args:?}: {}", said(&o));
+    }
+    std::fs::File::options().write(true).open(d.join("lib.rs")).unwrap().set_modified(later + Duration::from_secs(1)).unwrap();
+    assert_eq!(install().status.code(), Some(4), "written after cargo looked: refused again");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Two builds of ONE project started together: the second says it waits, then starts when the first ends.
 #[test]
 fn a_second_build_of_a_project_starts_when_the_first_ends() {

@@ -336,11 +336,7 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
 - the coquille's library archive (tar.zst) and Nekora's library folder per program (<= its ceiling, 40-600 MiB,
   1900 release): only on a fingerprint change. Nothing else written to C:, D:, E: by these scripts.
 
-## `--install` refuses a fresh release after a TEST file changed (measured 2026-12-18)
-- Seen on safe-growth: `tests.rs` edited after `build --release`; a second `build --release` is a no-op for cargo
-  (a `#[cfg(test)]` module is not in the release graph), so the binary keeps its old time and `--install` refuses it
-  forever ("older than ...tests.rs"). Done when the freshness check compares against cargo's own release
-  fingerprint (or the dep-info `.d` file of the binary) instead of every source time.
+## stack publish
 - [ ] stack publish can run past the 10 s command rule (2026-12-20: CI read + gates + push on one call, no timeout allowed in front). Done when publish returns within 10 s and its slow part (CI wait, push) ends in a background job the caller waits for by its event.
 - [x] Two builds started together: the second gave up at 600 s (wait-limit-s) instead of starting once the first ended (2026-12-20). Done when a test starts two builds of the same project together and the second starts as soon as the first exits, never at the limit.
 - [ ] stack publish refuses a tree whose changed crates were never played green on it (2026-12-21: assay published twice with assay-locks tests red; the mutation proof was there, the unmutated tests of the change were not, the public CI saw it). Done when publish asks `assay result <step> <test> --tree <tree>` for every test the change selects and refuses any not green, with its test in stack-plan.

@@ -53,7 +53,7 @@ pub(crate) fn install(s: &Settings, binary: &str, folder: &Path) -> i32 {
     let ms = |m: std::io::Result<std::fs::Metadata>| m.and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis());
     let mut newest: Option<(u128, String)> = None;
     newest_source(Path::new("."), &ms, &mut newest);
-    if let Some(why) = forge_decide::stale_install(ms(std::fs::metadata(&built)).unwrap_or(0), newest.as_ref().map(|(t, p)| (*t, p.as_str()))) {
+    if let Some(why) = forge_decide::stale_install(ms(std::fs::metadata(&built)).unwrap_or(0), forge_os::read_release_seen(&s.name), newest.as_ref().map(|(t, p)| (*t, p.as_str()))) {
         say(&format!("--install: {why}"));
         return REFUSED;
     }

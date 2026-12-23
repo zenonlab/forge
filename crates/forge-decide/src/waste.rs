@@ -78,6 +78,19 @@ pub fn build_key(args: &[String]) -> String {
     [vec![verb], p, rest].concat().join(" ")
 }
 
+/// TRUE when a green build with these arguments leaves EVERY release binary of the project up to date: only then may
+/// `--install` trust it for a source younger than the binary (`stale_install`). A closed list of arguments: anything that
+/// chooses a part (`-p`, `--bin`, `--target`, features) or is unknown here answers no, and the file times decide alone.
+/// `manifest` = the root Cargo.toml: with a root package or `default-members`, cargo builds a part unless `--workspace`.
+pub fn builds_every_release_binary(args: &[String], manifest: &str) -> bool {
+    let has = |names: &[&str]| args.iter().any(|a| names.contains(&a.as_str()));
+    let partial = manifest.lines().map(str::trim_start).any(|l| l.starts_with("[package]") || l.starts_with("default-members"));
+    args.first().is_some_and(|v| v == "build")
+        && args[1..].iter().all(|a| ["--release", "-r", "-q", "--quiet", "--workspace", "--all", "--locked", "--offline"].contains(&a.as_str()))
+        && has(&["--release", "-r"])
+        && (!partial || has(&["--workspace", "--all"]))
+}
+
 /// A build that rebuilt units although no source is newer than at the last build's start (operator 2026-12-20:
 /// « prove we lose no time, and that it never comes back »). `prev` = the last build's key and newest source time.
 /// Same key: something outside the sources changed (environment, toolchain, flags): an alarm. Another key: the
@@ -110,6 +123,21 @@ mod waste_tests {
         assert_ne!(build_key(&a("build -p a")), build_key(&a("build -p a --release")));
         assert_ne!(build_key(&a("test -p a")), build_key(&a("test -p a -p b")), "another package set unifies features otherwise");
         assert_eq!(build_key(&a("build --features x -p a")), "build -p a --features x");
+    }
+
+    #[test]
+    fn only_a_whole_release_build_vouches_for_every_binary() {
+        let whole = "[workspace]\nmembers = [\"crates/*\"]\n";
+        for yes in ["build --release", "build --release -q", "build -r --workspace --locked"] {
+            assert!(builds_every_release_binary(&a(yes), whole), "{yes}");
+        }
+        for no in ["", "build", "build -q", "test --release", "build --release -p x", "build --release --bin x", "build --release --target t", "build --release --features f"] {
+            assert!(!builds_every_release_binary(&a(no), whole), "{no}");
+        }
+        for part in ["[package]\nname = \"x\"\n[workspace]\n", "[workspace]\ndefault-members = [\"a\"]\n"] {
+            assert!(!builds_every_release_binary(&a("build --release"), part), "{part}");
+            assert!(builds_every_release_binary(&a("build --release --workspace"), part), "{part}");
+        }
     }
 
     #[test]
