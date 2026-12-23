@@ -59,7 +59,7 @@ sleeps on it.
       `a_heavy_program_kept_in_a_variable_is_red_where_it_starts`). (e) scripts: `assay
       locks` R4 refuses two orders, in every repository. Programs: a build takes forge's places THEN the door's machine
       lock, and the door takes no other lock and runs no command under its own (read, not played).
-- [ ] THE FRAME INTERPOLATOR OF THE LOCAL AI STARTS BESIDE THE DOOR (found 23/12 by the audit above): the video chain
+- [x] THE FRAME INTERPOLATOR OF THE LOCAL AI STARTS BESIDE THE DOOR (found 23/12 by the audit above; CLOSED 23/12: 1168 MB measured on a real clip, counted beside the video job, its own door test red on a sabotage): the video chain
       starts it while the next clip renders, and that render holds « whatever fits »: sent through the door as it is, it
       would wait for the very job it belongs to. Close: its memory measured once with a real clip, then counted in the
       video job's own need (or declared as part of it), and the local AI's door test names it.
@@ -236,8 +236,8 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
 - [ ] Windows looks for a program in the caller's own folder first: `stack.exe` run from the build
       folder starts the forge.exe built beside it, which has no machine file (seen 06/12). Installed
       side by side in one folder this is correct; a source-tree run should say which forge it used.
-- [ ] A cargo build outside forge refused (Rust hook beside pretool-watch-guard in ctxroute-policies,
-      replacing the Node garde-compilation-c for cargo; msbuild/npm stay declared out of scope).
+- [x] (2026-12-23, F27) A cargo build outside forge refused, by cargo itself instead of a hook that reads commands: a
+      script, an editor or a person meets it too. msbuild/npm stay declared out of scope.
 - [ ] Anti-copy: no compile-in-ram script left in any project.
 
 ## 4. Measured finish
@@ -339,12 +339,12 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
 ## stack publish
 - [ ] stack publish can run past the 10 s command rule (2026-12-20: CI read + gates + push on one call, no timeout allowed in front). Done when publish returns within 10 s and its slow part (CI wait, push) ends in a background job the caller waits for by its event.
 - [x] Two builds started together: the second gave up at 600 s (wait-limit-s) instead of starting once the first ended (2026-12-20). Done when a test starts two builds of the same project together and the second starts as soon as the first exits, never at the limit.
-- [ ] stack publish refuses a tree whose changed crates were never played green on it (2026-12-21: assay published twice with assay-locks tests red; the mutation proof was there, the unmutated tests of the change were not, the public CI saw it). Done when publish asks `assay result <step> <test> --tree <tree>` for every test the change selects and refuses any not green, with its test in stack-plan.
+- [x] (2026-12-23, F26: `assay proven`) stack publish refuses a tree whose changed crates were never played green on it (2026-12-21: assay published twice with assay-locks tests red; the mutation proof was there, the unmutated tests of the change were not, the public CI saw it). Done when publish asks `assay result <step> <test> --tree <tree>` for every test the change selects and refuses any not green, with its test in stack-plan.
 
-- Split every code file above 800 lines (2026-12-22, `assay gates` file-size; left: stack-plan/lib.rs): each one holds a `file-size ... ceiling` line of .assay-gates, lowered as it shrinks; the line leaves once its file is under 800.
-- [ ] A build waiting at the door makes its OWN build zone be given back, then must restore it under a ceiling that never counted it (measured 2026-12-23, coquille: 939 MB free, 1 172 needed; zone of 3.6 GB dropped, two restores killed or waited, 1 job at the end). Giving it back wins nothing: what it frees is what the restore takes. Done when a build whose own lease (`needs`) was given back asks the door for its zone as well, and a test shows no turn lost to a killed restore.
+- [x] (2026-12-23) Split every code file above 800 lines: the last one, stack-plan/lib.rs, gave its publication decisions to publish.rs.
+- [x] (2026-12-23, F11b and F23: a lease named by `needs` and gone = the full need, and the size its restore was SEEN to take in the floor; tests `needs::a_zone_to_read_back_weighs_in_the_first_ceiling_asked`, `needs::a_build_whose_needed_lease_is_gone_asks_the_full_need_at_once`; the very first restore of a project still costs one turn, which measures it) A build waiting at the door makes its OWN build zone be given back, then must restore it under a ceiling that never counted it (measured 2026-12-23, coquille: 939 MB free, 1 172 needed; zone of 3.6 GB dropped, two restores killed or waited, 1 job at the end). Giving it back wins nothing: what it frees is what the restore takes. Done when a build whose own lease (`needs`) was given back asks the door for its zone as well, and a test shows no turn lost to a killed restore.
 
-## A runner that must first reload its RAM disk (measured 2026-12-23, not blocking)
+## A runner that must first reload its RAM disk (measured 2026-12-23, CLOSED the same day by F11b and F23: see the line above)
 After the project's build zone was given back, the next build asks the need of a warm zone (1,662 MB); the runner
 then reloads 3.8 GB under that ceiling, is killed (code 12), and forge starts again with a grown need: one wasted
 turn (about 7 s) and one job instead of several. Done when the runner says the size it is about to reload BEFORE it

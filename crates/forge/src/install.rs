@@ -81,6 +81,9 @@ pub(crate) fn install(s: &Settings, binary: &str, folder: &Path) -> i32 {
             }
         }
     }
+    if binary == forge_decide::DOOR && !set_cargo_door(&dest) {
+        return REFUSED;
+    }
     let names: Vec<String> = std::fs::read_dir(folder)
         .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
         .unwrap_or_default();
@@ -96,6 +99,43 @@ pub(crate) fn install(s: &Settings, binary: &str, folder: &Path) -> i32 {
         println!("forge: kept, still held: {}", kept.join(", "));
     }
     refresh_mirrors(folder, &file, &dest)
+}
+
+/// The user's cargo config: its path, and its text (`None` when there is none yet).
+fn cargo_config() -> (Option<PathBuf>, Option<String>) {
+    let p = forge_decide::cargo_home(std::env::var_os("CARGO_HOME"), std::env::home_dir()).map(|h| h.join("config.toml"));
+    let text = p.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+    (p, text)
+}
+
+/// The one refusal of the door: said, and the install answers it.
+fn door_not_set(why: &str) -> bool {
+    say(&format!("--install: {why}: the door is not set"));
+    false
+}
+
+/// Writes the door just installed into the cargo config (`forge_decide::with_door`), whole aside then renamed: cargo
+/// reads this file at every call. WARNING: an existing file that cannot be read is never replaced.
+fn set_cargo_door(door: &Path) -> bool {
+    let (Some(p), text) = cargo_config() else {
+        return door_not_set("no cargo home (CARGO_HOME, home folder)");
+    };
+    if text.is_none() && p.exists() {
+        return door_not_set(&format!("{} unreadable", p.display()));
+    }
+    let door = std::path::absolute(door).unwrap_or_else(|_| door.to_path_buf());
+    let part = p.with_extension("toml.forge-part");
+    let set = forge_decide::with_door(&text.unwrap_or_default(), &door.to_string_lossy()).and_then(|t| std::fs::write(&part, t).and_then(|()| std::fs::rename(&part, &p)).map_err(|e| e.to_string()));
+    match set {
+        Ok(()) => println!("forge: a cargo outside forge is now refused ({})", p.display()),
+        Err(e) => say(&format!("--install: {}: the door is not set: {e}", p.display())),
+    }
+    door_is_set()
+}
+
+/// Is a cargo outside forge refused for this user?
+pub(crate) fn door_is_set() -> bool {
+    cargo_config().1.as_deref().is_some_and(forge_decide::door_set)
 }
 
 /// Every mirror declared beside the install (`forge_decide::MIRRORS_FILE`) that keeps `file` ends with the same bytes

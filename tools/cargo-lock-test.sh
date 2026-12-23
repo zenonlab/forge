@@ -7,7 +7,9 @@
 #      that cargo runs the arbiter's jobs, never the caller's;
 #   3. the moment that cargo is killed (-9), the lock is free again;
 #   4. with [other-user]: a cargo run by that user holds the SAME lock root waits on (one lock per machine,
-#      whoever created its file).
+#      whoever created its file);
+#   5. the wrapper cargo-lock.sh writes (played here with a stand-in forge and cargo) lifts, under WSL only, the
+#      Windows door it would read from the PC's own cargo config, and keeps a compiler wrapper the caller named.
 # The long cargo is an external subcommand that waits on a named pipe: no build, no delay, no network.
 set -u
 fail() { echo "cargo-lock-test: FAILED: $1" >&2; exit 1; }
@@ -41,4 +43,17 @@ if [ -n "${1:-}" ]; then
   check "$1"
   echo "cargo-lock-test: a cargo of $1 holds the same lock as root"
 fi
+w=$(dirname "$0")/cargo-lock.sh
+seen() { # $1 = the stand-in forge's name; the rest = `env` arguments; prints the compiler wrapper the real cargo is given
+  _f=$d/$1; shift
+  printf '#!/bin/sh\necho "HELD 1"\ncat > /dev/null\n' > "$_f"
+  printf '#!/bin/sh\necho "${RUSTC_WRAPPER-unset}"\n' > "$d/real"
+  sed -n "/<<'WRAPPER'/,/^WRAPPER\$/p" "$w" | sed -e '1d;$d' -e "s|@FORGE@|$_f|" -e "s|^exec /[^ ]*|exec $d/real|" > "$d/wrapper"
+  chmod 755 "$_f" "$d/real"
+  env -u RUSTC_WRAPPER "$@" sh "$d/wrapper" check
+}
+[ "$(seen forge.exe)" = "" ] || fail "under WSL the Windows door reaches cargo: every build of a PC's folder dies there"
+[ "$(seen forge.exe RUSTC_WRAPPER=mine)" = mine ] || fail "the compiler wrapper the caller named is lost"
+[ "$(seen forge)" = unset ] || fail "a native Linux loses the compiler wrapper of its own cargo config"
+echo "cargo-lock-test: the Windows door is lifted under WSL, and only there"
 echo "cargo-lock-test: OK"

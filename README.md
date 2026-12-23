@@ -87,6 +87,11 @@ wait for it. No forge = refused with 4, never run outside the arbiter. A pacman 
 upgrade. Its jobs are the arbiter's (`HELD <jobs>`: what the memory left allows), never a fixed number. `sudo sh tools/cargo-lock-test.sh <user>` proves it on
 the machine (held while cargo runs, freed on kill, shared between users); the CI runs both on Linux.
 
+## A plain `cargo` refused (Windows, macOS)
+`forge --install cargo-through-forge ~/.cargo/bin` puts a door in your cargo config: a cargo started by anything but
+forge stops at its first crate and says what to run instead. Builds by forge pay nothing for it. To take it out, delete
+the `rustc-wrapper` line it wrote. Not for Linux with the lock above, which gives a plain `cargo` its place instead.
+
 ## Memory: as many builds at once as the machine holds, never more
 - ONE arbiter per machine: under the `lock` (held a few ms), forge reads the memory left (Windows: the
   smaller of RAM available and commit left; Unix: RAM available) and the builds running, each holding a

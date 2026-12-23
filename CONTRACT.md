@@ -249,3 +249,18 @@ changing its clause in the same commit.
   (`ADMIT_WAIT_REPORT`, line `cores <granted> <asked>`, written by admit alone, once the build has STARTED: a wait at the door may change its jobs): a bench that cuts it at a limit names
   the machine's load, never the code. `asked` = `idle_jobs` (all RAM less the door's floor), never every core: a build
   too big for twelve jobs is not short. Test: `forge-decide::a_grant_is_compared_with_what_the_whole_machine_would_give`.
+- F26. `stack publish` refuses a tree one of whose tests has no green that still holds (2026-12-23; paid three times: a
+  test known red here was published, the public CI said it). It asks `assay proven` (assay C38), which judges HEAD's
+  tree with the marks and the selector of the bench itself; only exit 0 publishes, an answer that cannot judge is
+  refused. Decision `stack_plan::proof_refusal`; test `a_publication_needs_every_test_green_on_the_committed_code`.
+- F27. On a machine that installed the door, a cargo NOT started by forge is refused by cargo itself, whoever starts it
+  (2026-12-23; a `cargo.exe` typed or scripted on Windows was counted by nobody). `forge --install cargo-through-forge
+  <folder>` writes `build.rustc-wrapper` into the user's cargo config (`with_door`: never over another wrapper); cargo
+  then runs that program instead of the compiler: it answers questions (`only_asks`: version, targets) and refuses the
+  rest. forge lifts it for its own builds by an empty `RUSTC_WRAPPER` (cargo's documented « no wrapper »), only when the
+  config names this door and the caller chose no wrapper. `forge --status` says whether it is set, `stack fleet` is red
+  once it left the config. Under WSL a cargo in a folder of the PC reads that same config: the Linux wrapper
+  (tools/cargo-lock.sh), which holds a place already, lifts the Windows door there and keeps a wrapper the caller named
+  (tools/cargo-lock-test.sh, check 5). Known limits: a bare `rustc`, and a project whose own cargo config names another wrapper.
+  Tests: `cargo_door::a_cargo_outside_forge_is_refused_and_the_same_build_by_forge_passes`,
+  `installing_the_door_sets_it_and_the_status_says_it`, `a_door_taken_out_of_the_config_is_said`.

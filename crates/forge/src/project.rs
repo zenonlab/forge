@@ -180,6 +180,7 @@ pub(crate) fn status(conf: &Path, s: &Settings) -> i32 {
         }
     }
     println!("need on this machine: {}", forge_os::read_need(&s.name).map_or("not measured yet (builds alone)".into(), |n| format!("{} MB a job, {} MB at most", n.per_job_mb, n.whole_mb)));
+    println!("cargo outside forge: {}", if door_is_set() { "refused" } else { "NOT refused" });
     let run = forge_os::running(&s.lock, None);
     println!("{} build(s) running (at most {}, one per core)", run.len(), forge_os::places());
     for r in run {

@@ -2,9 +2,11 @@
 //! No I/O here: every input is a value, so every rule is tested without a machine.
 #![forbid(unsafe_code)]
 
+mod cargo_door;
 mod needs;
 mod park;
 mod waste;
+pub use cargo_door::*;
 pub use needs::*;
 pub use park::*;
 pub use waste::*;

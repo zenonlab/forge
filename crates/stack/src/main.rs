@@ -359,6 +359,7 @@ fn fleet(args: &[String]) -> Result<i32, String> {
     });
     let (mut red, excepted) = stack_plan::fleet_verdict(&found, &exceptions);
     red.extend(gaps);
+    red.extend(cargo_door_gap());
     let tell = |s: &str| if hook { println!("stack: {s}") } else { say(s) };
     for e in &excepted {
         tell(e);
@@ -372,6 +373,13 @@ fn fleet(args: &[String]) -> Result<i32, String> {
     }
     tell("fleet RED: fix each line at its source (`stack install`, `stack check` in that repository), or add a typed exception line");
     Ok(if hook { 0 } else { 1 })
+}
+
+/// The door of a cargo outside forge, installed beside this program, still named by the cargo config.
+fn cargo_door_gap() -> Option<String> {
+    let door = std::env::current_exe().ok()?.with_file_name(format!("{}{}", forge_decide::DOOR, std::env::consts::EXE_SUFFIX));
+    let config = forge_decide::cargo_home(std::env::var_os("CARGO_HOME"), std::env::home_dir()).and_then(|h| std::fs::read_to_string(h.join("config.toml")).ok());
+    forge_decide::door_gap(door.is_file(), config.as_deref())
 }
 
 fn hook(args: &[String]) -> Result<i32, String> {
@@ -486,6 +494,11 @@ fn publish(args: &[String]) -> Result<i32, String> {
         if let Some(r) = stack_plan::mutation_refusal(proof.as_deref(), changed.as_deref()) {
             return Err(r);
         }
+    }
+    // The tests of the committed code, asked to assay, never guessed from a log (F26).
+    let asked = Command::new("assay").arg("proven").current_dir(&root).stdin(Stdio::null()).stderr(Stdio::inherit()).output().map_err(|e| format!("REFUSED: assay not on PATH ({e})"))?;
+    if let Some(r) = stack_plan::proof_refusal(asked.status.code(), &String::from_utf8_lossy(&asked.stdout)) {
+        return Err(r);
     }
     // The public main's CI is READ before publishing on top of it (2026-12-17: admit's CI red for 4 publications,
     // seen by no one). Asked to GitHub through `gh` (the operator's read access); unreadable = refused, named.

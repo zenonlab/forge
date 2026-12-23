@@ -54,6 +54,10 @@ case "$held" in
   HELD\ [1-9]*) CARGO_BUILD_JOBS=${held#HELD }; export CARGO_BUILD_JOBS ;;
   *) refuse "forge --hold-lock did not take the machine lock (${held:-no answer})" ;;
 esac
+# Under WSL a project in a folder of the PC lies below the Windows user's cargo config, whose `rustc-wrapper` is the
+# Windows door, a program that does not run here: every build died « never executed » (2026-12-23). THIS wrapper is the
+# door on this side and holds a place already, so that one is lifted; a wrapper the caller named stays.
+case "$forge" in *.exe) RUSTC_WRAPPER=${RUSTC_WRAPPER-}; export RUSTC_WRAPPER ;; esac
 exec /usr/bin/cargo.real "$@"
 WRAPPER
 found=$(command -v forge.exe || command -v forge || true)

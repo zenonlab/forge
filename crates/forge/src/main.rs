@@ -19,7 +19,7 @@ use arbiter::{Admitted, admission, door_wait, hold_directory, say_short_grant};
 use evict::{evict_idle, evict_until_clear, floors, idle, make_room, make_room_while};
 use forge_config::Settings;
 use forge_decide::{CUT, Floors, Idle, OVER_BUDGET, OVER_CEILING, REFUSED, STAMP, CACHE_MARK};
-use install::{fill_machine_file, install};
+use install::{door_is_set, fill_machine_file, install};
 use project::{cache_fingerprint, hold_lock, journal, load, machine_file, newest_source, status};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -194,6 +194,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
     let wsl = if cfg!(windows) { s.runner.as_deref().and_then(|r| forge_decide::wsl_scope(r, std::process::id())) } else { None };
     let wsl_unit = wsl.as_ref().map(|(d, u)| format!("{d}/{u}.scope"));
     let budget = Duration::from_secs(s.budget_s);
+    // The door of a cargo outside forge (forge_decide::cargo_door) is lifted for this build, and only that door: a
+    // wrapper the caller or the config chose stays.
+    let lift_door = std::env::var_os(forge_decide::WRAPPER_VAR).is_none() && door_is_set();
     let first = Instant::now();
     // Time spent waiting at the memory door: never the build's, taken off its budget (forge_decide::over_budget).
     let mut waited = Duration::ZERO;
@@ -206,6 +209,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
     let code = loop {
         let mut env: Vec<(&str, String)> = forge_decide::OWNED_ENV.iter().map(|v| (*v, tmp.clone())).collect();
         env.push(("CARGO_TARGET_DIR", target.to_string_lossy().into_owned()));
+        if lift_door {
+            env.push((forge_decide::WRAPPER_VAR, String::new()));
+        }
         // ⚠️ The jobs the ARBITER gave, handed down (WSLENV under Windows): never cargo's default of every core.
         // ⚠️ The place is HANDED DOWN: a child that would take a place (WSL's cargo wrapper runs forge
         // --hold-lock) MUST see that its parent holds one, or it waits for itself forever. The claim is true
