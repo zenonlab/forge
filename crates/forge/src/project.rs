@@ -171,7 +171,7 @@ pub(crate) fn status(conf: &Path, s: &Settings) -> i32 {
     let r = forge_os::reading(Path::new(&s.target));
     println!("project {} ({})", s.name, conf.display());
     println!("target {} | temp {} | lock {} | budget {} s", s.target, s.temp, s.lock, s.budget_s);
-    println!("left: drive {:?} MB, RAM {:?} MB, commit {:?} MB | floors {}/{}/{}", r.disk_mb, r.ram_mb, r.commit_mb, s.floor_disk_mb, s.floor_ram_mb, s.floor_commit_mb);
+    println!("left: drive {:?} MB, RAM {:?} MB, commit {:?} MB | floors {}/{}/{}", r.disk_mb, r.ram_mb, r.commit_mb, s.floor_disk_mb, forge_os::ram_floor_mb(), s.floor_commit_mb);
     if let Some(root) = s.evict_root.as_deref() {
         let mut i = idle(Path::new(root));
         i.sort_by_key(|x| x.last_built);

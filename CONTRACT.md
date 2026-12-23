@@ -7,7 +7,7 @@ changing its clause in the same commit.
   on a repeated key, then `FORGE_<KEY>`; `{name}` substituted. Missing, unknown, repeated or malformed =
   refused (4). Tests: `forge-config` (7 tests), `door::an_unknown_key_is_refused_with_4`.
 - F2. ONE arbiter per machine decides under the `lock` (held for the decision only): a build starts with
-  as many jobs as its measured need fits in the memory left minus `floor-ram-mb` minus what the running
+  as many jobs as its measured need fits in the memory left minus admit's `floor-mb` minus what the running
   builds still reserve minus what the memory door promised to jobs that are not builds (a VM: the door
   counts it, so jobs it would not grant are never chosen; `forge-decide::room`,
   `room_counts_what_the_door_promised_beside_builds`); its whole peak fits = every core; alone = always starts (1 job at least); never
@@ -32,7 +32,7 @@ changing its clause in the same commit.
   `forge-decide::a_build_sets_aside_the_disk_its_last_one_wrote_never_the_biggest_ever`,
   `forge-decide::a_stopped_build_with_fewer_jobs_asks_the_same_ceiling_again`,
   `needs::a_build_keeps_what_it_wrote_to_the_ram_disk_until_one_is_stopped_at_its_ceiling`.
-- F2c. Memory pressure (memory left under `floor-ram-mb`, or Linux PSI full avg10 above 1 %): the youngest
+- F2c. Memory pressure (memory left under admit's `floor-mb`, or Linux PSI full avg10 above 1 %): the youngest
   build gives way ("GAVE WAY: ...", its tree stopped, admitted again with the same jobs, or half alone);
   an older one keeps its work; alone with 1 job = cut (7) only when full avg10 stays at 60 % for 30 s
   (systemd-oomd's defaults) or, with no kernel stall reading (Windows, macOS), its reserve is eaten; else it
@@ -57,7 +57,9 @@ changing its clause in the same commit.
   `a_wait_at_the_door_never_counts_in_the_budget`).
 - F6. A crossed floor evicts idle build directories under `evict-root`, least recently built first, never
   the project's own nor `tmp`, freed bytes counted before deletion; still crossed with nothing left =
-  refused (4) before start, cut (7) during the build; a watch turn that evicted something never cuts.
+  refused (4) before start, cut (7) during the build; a watch turn that evicted something never cuts. RAM alone still
+  short before start is NOT refused by forge: the memory door judges it (it waits, bounded, for what others hold;
+  `door::the_memory_door_refuses_a_build_the_machine_cannot_hold`).
   Tests: `forge-decide::eviction_takes_the_oldest_idle_first_and_never_the_project_itself`,
   `door::eviction_takes_idle_projects_oldest_first_then_refuses_with_4`.
 - F6b. A build holds its build directory's `.forge-building` file LOCKED (kernel file lock) for its whole
@@ -187,6 +189,11 @@ changing its clause in the same commit.
   `forge --install forge` runs it with the binary it installed, so binary and machine file change together. No
   test, script or installer writes the list of keys again. Tests: `forge-config::every_key_is_required_or_has_an_off_value`,
   `door::an_evicted_build_directory_is_parked_and_comes_back_at_the_next_build` (the CLI completes a file).
+  A key that left forge is in `RETIRED` with its new owner: `--fill-machine` takes its line out and says it, every other
+  reading refuses it by that name. `floor-ram-mb` (2026-12-23): the memory kept for the human is admit's `floor-mb`, ONE
+  reserve per machine (`forge_os::ram_floor_mb`); two copies disagreed on Linux (256 here, 3072 there), so builds were
+  sized on one and judged on the other. Tests: `forge-config::a_retired_key_leaves_the_machine_file_and_is_refused_with_its_owner`,
+  `door::the_ram_floor_is_the_memory_doors_own`.
 - F6e (addition). Before a whole machine stops (Windows service stop or shutdown, Linux shutdown), its caller runs
   `forge --evict-idle all`: every idle directory is parked before the RAM disk goes.
 - F19. Every successful build ends with `rebuilt: <profile> N of M units` (or `rebuilt: nothing`), read from cargo's

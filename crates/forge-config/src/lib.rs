@@ -11,12 +11,18 @@
 use std::collections::BTreeMap;
 
 /// Every key forge reads, in the order a project file is written.
-pub const KEYS: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "ceiling-mb", "cache", "evict-root", "runner", "make-room", "bring-drive", "linux", "ceiling-exit", "ram-target", "priority", "needs", "park", "park-max-mb"];
+pub const KEYS: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-commit-mb", "ceiling-mb", "cache", "evict-root", "runner", "make-room", "bring-drive", "linux", "ceiling-exit", "ram-target", "priority", "needs", "park", "park-max-mb"];
 
 /// The keys no value fits every machine (paths, lock, floors, budget, rank) or that a project names: a file
 /// that lacks one is REFUSED by name, never completed. ⚠️ Every key of `KEYS` is in EXACTLY one of `REQUIRED`
 /// and `OFF` (test `every_key_is_required_or_has_an_off_value`): a new key cannot be added without choosing.
-pub const REQUIRED: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-ram-mb", "floor-commit-mb", "priority"];
+pub const REQUIRED: &[&str] = &["name", "workdir", "target", "temp", "lock", "budget-s", "floor-disk-mb", "floor-commit-mb", "priority"];
+
+/// Keys forge no longer reads, each with who answers instead: `fill_machine` takes their line out, any other read
+/// refuses them by that name. ⚠️ `floor-ram-mb` (2026-12-23): the memory kept for the human was written here AND in
+/// the memory door's file, 256 against 3072 MB on the same Linux: forge sized its jobs on one, the door judged on
+/// the other. NEVER a RAM floor of forge's own again.
+pub const RETIRED: &[(&str, &str)] = &[("floor-ram-mb", "admit's machine file, `floor-mb`: one memory reserve for the whole machine")];
 
 /// The keys a project names, never a machine file (`fill_machine` does not ask for them).
 pub const PROJECT_KEYS: &[&str] = &["name", "workdir"];
@@ -45,7 +51,10 @@ pub const OFF: &[(&str, &str)] = &[
 /// `REQUIRED` it lacks is a named refusal: no value fits every machine. Unknown or repeated keys: refused (`read`).
 /// Expand, never contract: a new optional key reaches every machine OFF, the old binary never sees it because
 /// `forge --install` completes the file beside the binary it installs (binary and file change together).
-pub fn fill_machine(text: &str) -> Result<(String, Vec<&'static str>), String> {
+/// A `RETIRED` key's line is taken out (returned too, second list): every other line stays.
+pub fn fill_machine(text: &str) -> Result<Filled, String> {
+    let (text, dropped) = without_retired(text);
+    let text = text.as_str();
     let m = read(text, "machine.conf")?;
     let missing: Vec<&str> = REQUIRED.iter().filter(|k| !PROJECT_KEYS.contains(k) && !m.contains_key(*k)).copied().collect();
     if !missing.is_empty() {
@@ -62,7 +71,39 @@ pub fn fill_machine(text: &str) -> Result<(String, Vec<&'static str>), String> {
             added.push(*k);
         }
     }
-    Ok((out, added))
+    Ok(Filled { text: out, added, dropped })
+}
+
+/// What `fill_machine` made of a file: its text, the keys written off, the retired keys taken out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Filled {
+    pub text: String,
+    pub added: Vec<&'static str>,
+    pub dropped: Vec<&'static str>,
+}
+
+impl Filled {
+    /// What the completion did to the file, one line per kind; nothing when every key was already written.
+    pub fn said(&self) -> Vec<String> {
+        let added = (!self.added.is_empty()).then(|| format!("{} added, each off", self.added.join(", ")));
+        let owner = |k: &str| RETIRED.iter().find(|(r, _)| *r == k).map_or("", |(_, o)| *o);
+        added.into_iter().chain(self.dropped.iter().map(|k| format!("{k} taken out ({})", owner(k)))).collect()
+    }
+}
+
+fn without_retired(text: &str) -> (String, Vec<&'static str>) {
+    let mut dropped = Vec::new();
+    let kept: String = text
+        .split_inclusive('\n')
+        .filter(|l| match RETIRED.iter().find(|(k, _)| l.split_whitespace().next() == Some(*k)) {
+            Some((k, _)) => {
+                dropped.push(*k);
+                false
+            }
+            None => true,
+        })
+        .collect();
+    (kept, dropped)
 }
 
 /// A project's settings, read whole before anything runs.
@@ -80,9 +121,9 @@ pub struct Settings {
     pub lock: String,
     /// Wall-clock budget of one cargo run; over it, cargo's own tree is stopped (exit 6).
     pub budget_s: u64,
-    /// Floors in MB, 0 = not watched: free space of the build drive, free RAM, commit headroom.
+    /// Floors in MB, 0 = not watched: free space of the build drive, commit headroom. ⚠️ The RAM floor is the
+    /// memory door's (`forge_os::ram_floor_mb`), never a field here.
     pub floor_disk_mb: u64,
-    pub floor_ram_mb: u64,
     pub floor_commit_mb: u64,
     /// Size ceiling of the build directory (without `incremental`), `None` = not judged.
     pub ceiling_mb: Option<u64>,
@@ -154,6 +195,9 @@ fn read(text: &str, label: &str) -> Result<BTreeMap<&'static str, String>, Strin
         let Some((k, v)) = line.split_once(char::is_whitespace) else {
             return Err(format!("REFUSED: {label} line {}: \"{line}\" has no value", i + 1));
         };
+        if let Some((_, owner)) = RETIRED.iter().find(|(x, _)| *x == k) {
+            return Err(format!("REFUSED: {label} line {}: \"{k}\" left forge: {owner} (take the line out, or: forge --fill-machine <file>)", i + 1));
+        }
         let Some(key) = KEYS.iter().find(|x| **x == k) else {
             return Err(format!("REFUSED: {label} line {}: unknown key \"{k}\" (known: {})", i + 1, KEYS.join(", ")));
         };
@@ -219,7 +263,6 @@ pub fn parse(project: &str, machine: &str, env: &dyn Fn(&str) -> Option<String>)
         lock: get("lock")?,
         budget_s: num("budget-s")?,
         floor_disk_mb: num("floor-disk-mb")?,
-        floor_ram_mb: num("floor-ram-mb")?,
         floor_commit_mb: num("floor-commit-mb")?,
         ceiling_mb,
         cache: opt("cache")?,
@@ -293,8 +336,8 @@ mod tests {
     use super::*;
 
     /// The machine part every test starts from: the required keys, the rest completed by `fill_machine` (never a copy).
-    const MACHINE: &str = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-ram-mb 0\nfloor-commit-mb 0\npriority 1\nevict-root R:\\cargo-target\n";
-    static FULL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("name p\nworkdir .\n{}", fill_machine(MACHINE).unwrap().0.replace("{name}", "p # build")));
+    const MACHINE: &str = "target R:\\cargo-target\\{name}\ntemp R:\\tmp\nlock Local\\x\nbudget-s 40\nfloor-disk-mb 2048\nfloor-commit-mb 0\npriority 1\nevict-root R:\\cargo-target\n";
+    static FULL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("name p\nworkdir .\n{}", fill_machine(MACHINE).unwrap().text.replace("{name}", "p # build")));
 
     /// Every key is required or has its off value, never both, never neither; a machine file of the required keys
     /// alone is completed into one that reads whole, completing twice adds nothing, a required key missing is named.
@@ -305,16 +348,35 @@ mod tests {
             assert!(req != off, "{k}: required {req}, off value {off}: exactly one");
         }
         assert_eq!(REQUIRED.len() + OFF.len(), KEYS.len(), "a key outside KEYS");
-        let (filled, added) = fill_machine("target R:\\t\\{name}\ntemp R:\\tmp\nlock L\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\npriority 1").unwrap();
+        let Filled { text: filled, added, .. } = fill_machine("target R:\\t\\{name}\ntemp R:\\tmp\nlock L\nbudget-s 40\nfloor-disk-mb 0\nfloor-commit-mb 0\npriority 1").unwrap();
         assert_eq!(added.len(), OFF.len());
         let s = machine_settings(&filled, &no_env).unwrap();
         assert_eq!((s.park, s.park_max_mb, s.cache, s.evict_root, s.ram_target), (None, 0, None, None, false));
-        assert_eq!(fill_machine(&filled).unwrap(), (filled.clone(), vec![]), "completed twice");
-        let kept = fill_machine("# mine\ntarget x\ntemp t\nlock L\nbudget-s 1\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\npriority 1\npark D:\\p\n").unwrap();
-        assert!(kept.0.starts_with("# mine\ntarget x\n") && kept.0.contains("park D:\\p\n") && !kept.1.contains(&"park"), "a written value was touched");
-        let err = fill_machine("temp t\nlock L\nbudget-s 1\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\n").unwrap_err();
+        assert_eq!(fill_machine(&filled).unwrap(), Filled { text: filled.clone(), added: vec![], dropped: vec![] }, "completed twice");
+        let kept = fill_machine("# mine\ntarget x\ntemp t\nlock L\nbudget-s 1\nfloor-disk-mb 0\nfloor-commit-mb 0\npriority 1\npark D:\\p\n").unwrap();
+        assert!(kept.text.starts_with("# mine\ntarget x\n") && kept.text.contains("park D:\\p\n") && !kept.added.contains(&"park"), "a written value was touched");
+        let err = fill_machine("temp t\nlock L\nbudget-s 1\nfloor-disk-mb 0\nfloor-commit-mb 0\n").unwrap_err();
         assert!(err.contains("target, priority missing"), "{err}");
         assert!(fill_machine("target x\nbogus 1\n").unwrap_err().contains("unknown key"));
+    }
+
+    /// One memory reserve for the machine: a file that still writes forge's own loses the line at the next install,
+    /// is refused by the name of its owner anywhere else, and no key of forge can say it again.
+    #[test]
+    fn a_retired_key_leaves_the_machine_file_and_is_refused_with_its_owner() {
+        let old = MACHINE.replace("floor-disk-mb 2048\n", "floor-disk-mb 2048\nfloor-ram-mb 256 # mine\n");
+        let f = fill_machine(&old).unwrap();
+        let said = f.said();
+        assert!(said.len() == 2 && said[0].ends_with(" added, each off") && said[1].starts_with("floor-ram-mb taken out (admit's"), "{said:?}");
+        assert_eq!((f.text, f.dropped), (fill_machine(MACHINE).unwrap().text, vec!["floor-ram-mb"]));
+        let whole = fill_machine(MACHINE).unwrap().text;
+        assert_eq!(fill_machine(&whole).unwrap().said(), Vec::<String>::new(), "nothing done, nothing said");
+        let e = machine_settings(&old, &no_env).unwrap_err();
+        assert!(e.contains("\"floor-ram-mb\" left forge") && e.contains("floor-mb"), "{e}");
+        for (k, _) in RETIRED {
+            assert!(!KEYS.contains(k), "{k} is read again");
+        }
+        assert!(!KEYS.iter().any(|k| k.contains("ram") && k.contains("floor")), "forge declares a memory reserve of its own");
     }
 
     #[test]
@@ -424,7 +486,7 @@ mod tests {
 
     #[test]
     fn the_machine_file_places_every_project_and_the_project_wins() {
-        let machine = &fill_machine(MACHINE).unwrap().0;
+        let machine = &fill_machine(MACHINE).unwrap().text;
         let s = parse("name abc\nworkdir rs\nbudget-s 90\n", machine, &no_env).unwrap();
         assert_eq!((s.target.as_str(), s.workdir.as_str(), s.budget_s), ("R:\\cargo-target\\abc", "rs", 90));
         assert!(parse("name a/b\nworkdir .\n", machine, &no_env).unwrap_err().contains("names a folder"));

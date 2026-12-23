@@ -49,7 +49,7 @@ scripts forge replaced: their callers kept working unchanged.
 | `temp` | TEMP, TMP and TMPDIR of the build |
 | `lock` | the machine's arbiter lock (a Windows kernel mutex name; a `flock` file on Unix) and the stem of its build places |
 | `budget-s` | wall-clock budget of one cargo run |
-| `floor-disk-mb`, `floor-ram-mb`, `floor-commit-mb` | floors, 0 = not watched; `floor-ram-mb` is also the memory kept for the human (a machine key) |
+| `floor-disk-mb`, `floor-commit-mb` | floors, 0 = not watched. The memory kept for the human is not a key of forge: it is `floor-mb` of the memory door's machine file (admit), one reserve for the whole machine |
 | `ceiling-mb` | size ceiling of the build directory without `incremental`, or `none` |
 | `cache` | library cache folder (survives the RAM disk), or `none` |
 | `evict-root` | folder of every project's build directory, or `none` (never evict) |
@@ -91,7 +91,7 @@ the machine (held while cargo runs, freed on kill, shared between users); the CI
 - ONE arbiter per machine: under the `lock` (held a few ms), forge reads the memory left (Windows: the
   smaller of RAM available and commit left; Unix: RAM available) and the builds running, each holding a
   kernel lock ("place", one per core) with a note of what it reserved. Room = memory left minus
-  `floor-ram-mb` minus what the others reserved and have not taken yet. A place is released when its build
+  admit's `floor-mb` minus what the others reserved and have not taken yet. A place is released when its build
   ends or dies; a waiting build sleeps on the oldest running place: the kernel wakes it, never a timer.
 - A project's need is MEASURED on each machine by its last lone build (`forge --status`): one job's
   biggest process (Windows: the job object's PeakProcessMemoryUsed; Unix: getrusage of the children) and
@@ -102,11 +102,11 @@ the machine (held while cargo runs, freed on kill, shared between users); the CI
   measure; every core on a 2 GB machine froze it before the first watch turn, 06/12/2026). Measured
   06/12/2026 on the PC: 4 projects at once, 12 jobs each, nobody waited.
 - Builds run at the LOWEST priority (`nice -n 19`; Windows BELOW_NORMAL): the human's programs come first.
-- Memory pressure (memory left under `floor-ram-mb`, or Linux PSI "full avg10" above 1 %): the YOUNGEST
+- Memory pressure (memory left under admit's `floor-mb`, or Linux PSI "full avg10" above 1 %): the YOUNGEST
   build gives way (its tree stopped, it starts again once admitted; cargo keeps what it compiled), the
   older ones keep their work. Alone, it halves its jobs; alone with one job it is cut (7) only where the
   OS's own killer acts: full avg10 at 60 % held 30 s (systemd-oomd's defaults), or, where the kernel reports
-  no stall (Windows, macOS), memory left under `floor-ram-mb`. On Linux the reserve alone never cuts (a 2 GB
+  no stall (Windows, macOS), memory left under admit's `floor-mb`. On Linux the reserve alone never cuts (a 2 GB
   VM threw away 234 s at 217 MB left, no stall): the build is the kernel's first victim instead
   (`oom_score_adj` 1000), never the human's programs. A milder stall keeps going. Measured 06/12/2026:
   a 2.5 GB eater started beside a build made it give way within 1.2 s, then it finished (code 0).

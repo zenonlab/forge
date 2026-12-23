@@ -55,7 +55,7 @@ pub fn crossed(r: Reading, f: Floors) -> Option<String> {
 
 /// The floors this OS cannot read although they are watched (told once at start).
 pub fn blind(r: Reading, f: Floors) -> Vec<&'static str> {
-    [("floor-disk-mb", r.disk_mb, f.disk_mb), ("floor-ram-mb", r.ram_mb, f.ram_mb), ("floor-commit-mb", r.commit_mb, f.commit_mb)]
+    [("floor-disk-mb", r.disk_mb, f.disk_mb), ("admit floor-mb", r.ram_mb, f.ram_mb), ("floor-commit-mb", r.commit_mb, f.commit_mb)]
         .iter()
         .filter(|(_, v, floor)| *floor > 0 && v.is_none())
         .map(|(n, _, _)| *n)
@@ -239,7 +239,7 @@ pub const CUT_FULL_FOR_S: u64 = 30;
 /// Whether a lone build on ONE job (nothing smaller to try) is cut: the kernel has stalled every task
 /// `CUT_FULL_PCT` of the time for `CUT_FULL_FOR_S` (`high_for_s` = seconds full avg10 has stayed at or above
 /// it), or, ONLY where the kernel reports no stall (`kernel_watches` false: Windows, macOS), the machine's
-/// reserve is being eaten (memory left under `floor-ram-mb`). Otherwise it keeps going.
+/// reserve is being eaten (memory left under admit's `floor-mb`). Otherwise it keeps going.
 /// ⚠️ NEVER the reserve alone where the kernel watches: measured 06/12/2026 on the 2 GB bench VM, the coquille
 /// alone on one job was cut at 217 MB left (reserve 256) with full avg10 under 1 %: thrown away 234 s in, on a
 /// machine that held it. There the kernel's own last resort is aimed at the build (oom_score_adj 1000, forge-os

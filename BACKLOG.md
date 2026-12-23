@@ -35,6 +35,21 @@ sleeps on it.
       forge.conf to the PC's machine file (same values): a 3 GB floor starved the 2 GB bench VM forever.
 
 ## 00. ONE door for every framework (operator, 06/12/2026), FIRST
+- [ ] NO FRAMEWORK FIGHTS ANOTHER (operator 23/12: « is everything really well built in the whole ecosystem, does any
+      framework conflict with another, above all on memory »): one audit of admit, forge, assay, stack, ctxroute,
+      safe-growth, the bench and the local AI, each question answered by a measure and not by a doc: (a) every heavy
+      launch goes through admit, on Windows and in WSL; (b) one ledger, one floor, one rank order, and every pinned
+      admit revision reads the same ledger; (c) nothing is counted twice or by nobody (RAM drive, WSL page cache, VM);
+      (d) no rule, timeout or budget written in two places that can disagree; (e) no lock taken in two orders. Done
+      when each answer has its command and its output, and each conflict found is fixed with its guard.
+      Read 23/12 (sources, nothing played): forge pins the published admit. The RAM drive's build directories have ONE
+      evictor (its service calls `forge --evict-idle`). The local AI starts through admit; its own arbiter chooses
+      between AIs only. To judge: the running `admit-sentinel` is a build of 20/12, 11 commits of `crates` behind the
+      door (install it again, then a guard that names a stale one); the local AI can still remove the WHOLE RAM drive
+      by its own rule, beside the door; the 3072 MB floor is written in forge's machine file AND in admit's default.
+      (d) DONE 23/12: the memory kept for the human had two sources that disagreed (Linux: forge 256, admit up to 3072);
+      `floor-ram-mb` left forge, admit's `floor-mb` is the one reserve (CONTRACT F18). (b) DONE 23/12: one ledger, one
+      floor, one rank order, forge pins the published admit, the running sentinel is the published one.
 - [ ] DETACHED RUNS (operator 18/12: « no friction left »): `forge --detach <cargo args>` starts the command as a job of
       the machine (its own process group, output in the job's file, verdict written when it ends) and prints its id;
       `forge --wait <id>` blocks on the job's END (kernel, never a poll) and prints its verdict and the tail. Measured
@@ -319,3 +334,9 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
 
 - Split every code file above 800 lines (2026-12-22, `assay gates` file-size; left: stack-plan/lib.rs): each one holds a `file-size ... ceiling` line of .assay-gates, lowered as it shrinks; the line leaves once its file is under 800.
 - [ ] A build waiting at the door makes its OWN build zone be given back, then must restore it under a ceiling that never counted it (measured 2026-12-23, coquille: 939 MB free, 1 172 needed; zone of 3.6 GB dropped, two restores killed or waited, 1 job at the end). Giving it back wins nothing: what it frees is what the restore takes. Done when a build whose own lease (`needs`) was given back asks the door for its zone as well, and a test shows no turn lost to a killed restore.
+
+## A runner that must first reload its RAM disk (measured 2026-12-23, not blocking)
+After the project's build zone was given back, the next build asks the need of a warm zone (1,662 MB); the runner
+then reloads 3.8 GB under that ceiling, is killed (code 12), and forge starts again with a grown need: one wasted
+turn (about 7 s) and one job instead of several. Done when the runner says the size it is about to reload BEFORE it
+writes (known from its copy), and forge asks the door for it at the first turn.

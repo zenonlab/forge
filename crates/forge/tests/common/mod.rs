@@ -16,13 +16,13 @@ pub fn scratch(tag: &str) -> PathBuf {
 
 pub fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
     let text = format!(
-        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\npriority 1\n",
+        "name {}\nworkdir .\ntarget {}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-commit-mb 0\npriority 1\n",
         project(lock),
         target.display(),
         dir.join("tmp").display()
     );
     // Every optional key comes OFF from forge's one list, never a copy here.
-    let text = forge_config::fill_machine(&text).unwrap().0;
+    let text = forge_config::fill_machine(&text).unwrap().text;
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     for e in extra.lines() {
         let key = e.split_whitespace().next().unwrap();
@@ -36,6 +36,8 @@ pub fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
 /// ⚠️ WSLENV too (it names FORGE_LOCK_HELD, 06/12/2026); EVERY key, never a list: FORGE_NAME of the mutation bench went in (22/12).
 pub fn bare(dir: &Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_forge"));
+    // The machine's one memory reserve, off: what the machine running the tests holds never decides them.
+    std::fs::write(dir.join("no-admit-file"), "floor-mb 0\n").unwrap();
     c.current_dir(dir).env("FORGE_MACHINE_CONF", dir.join("no-machine-file")).env("ADMIT_MACHINE_CONF", dir.join("no-admit-file")).env("ADMIT_LEDGER", dir.join("admit-ledger"));
     for k in forge_config::KEYS.iter().map(|k| forge_config::env_key(k)).chain(["WSLENV", "ADMIT_CORES"].map(String::from)) {
         c.env_remove(k);

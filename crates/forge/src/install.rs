@@ -12,23 +12,26 @@ pub(crate) fn fill_machine_file(p: &Path) -> i32 {
             return REFUSED;
         }
     };
-    let (out, added) = match forge_config::fill_machine(&text) {
+    let filled = match forge_config::fill_machine(&text) {
         Ok(x) => x,
         Err(e) => {
             say(&format!("--fill-machine: {}: {e}", p.display()));
             return REFUSED;
         }
     };
-    if added.is_empty() {
+    let said = filled.said();
+    if said.is_empty() {
         println!("{}: every key written", p.display());
         return 0;
     }
     let part = p.with_extension("conf.forge-part");
-    if let Err(e) = std::fs::write(&part, out).and_then(|()| std::fs::rename(&part, p)) {
+    if let Err(e) = std::fs::write(&part, filled.text).and_then(|()| std::fs::rename(&part, p)) {
         say(&format!("--fill-machine: {} not written: {e}", p.display()));
         return REFUSED;
     }
-    say(&format!("{}: {} added, each off", p.display(), added.join(", ")));
+    for l in said {
+        say(&format!("{}: {l}", p.display()));
+    }
     0
 }
 

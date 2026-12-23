@@ -271,6 +271,13 @@ pub fn door_promised_mb() -> u64 {
     admit::holders(&s).iter().filter(|h| !h.name.starts_with(BUILD_JOB)).map(|h| h.may_grow_mb()).sum()
 }
 
+/// The memory kept for the human (MB): the memory door's `floor-mb`, the ONE reserve of the machine. forge sizes its
+/// jobs, gives way and evicts on the very number the door judges on. Unreadable file: the door's default (the door
+/// itself then refuses by name). ⚠️ NEVER a RAM floor of forge's own (2026-12-23: 256 here, 3072 at the door).
+pub fn ram_floor_mb() -> u64 {
+    admit::settings().map_or(admit::decide::DEFAULT_FLOOR_MB, |s| s.floor_mb)
+}
+
 /// THE TRINITY, rule 3: the machine's ONE wait limit (s), owned by the memory door's machine file (`wait-limit-s`).
 /// forge's own wait for a place uses it too, so no wait of the machine lasts longer. Unreadable file: the door's
 /// default (the door itself then refuses by name).

@@ -2,7 +2,7 @@
 use super::*;
 
 pub(crate) fn floors(s: &Settings) -> Floors {
-    Floors { disk_mb: s.floor_disk_mb, ram_mb: s.floor_ram_mb, commit_mb: s.floor_commit_mb }
+    Floors { disk_mb: s.floor_disk_mb, ram_mb: forge_os::ram_floor_mb(), commit_mb: s.floor_commit_mb }
 }
 
 /// Idle build directories of the other projects under the eviction root.

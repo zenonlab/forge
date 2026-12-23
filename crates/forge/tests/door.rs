@@ -143,7 +143,9 @@ fn a_missing_drive_is_brought_back_by_the_machine_command_only_when_memory_allow
     let mark = d.join("brought");
     conf(&d, &target, &lock_name("bring"), &format!("bring-drive cmd /c mkdir {}", mark.display()));
     // Memory short (the reason Windows took the drive away): never brought back, named.
-    let o = forge(&d, &["build"], &[("FORGE_FLOOR_RAM_MB", "999999999")]);
+    let machine = d.join("admit.conf");
+    std::fs::write(&machine, "floor-mb 999999999\n").unwrap();
+    let o = forge(&d, &["build"], &[("ADMIT_MACHINE_CONF", machine.to_str().unwrap())]);
     assert_eq!(o.status.code(), Some(4), "{}", said(&o));
     assert!(!mark.exists() && said(&o).contains("not brought back while memory is short"), "{}", said(&o));
     // Memory there: the command runs, then the drive is checked again (still missing here: refused).
@@ -196,10 +198,10 @@ fn evict_idle_gives_room_back_with_no_build_and_never_touches_a_held_directory()
     }
     let machine = |floor: &str| {
         let text = format!(
-            "target {}/{{name}}\ntemp {}\nlock {}\nbudget-s 40\nfloor-disk-mb {floor}\nfloor-ram-mb 0\nfloor-commit-mb 0\npriority 1\nevict-root {}\n",
+            "target {}/{{name}}\ntemp {}\nlock {}\nbudget-s 40\nfloor-disk-mb {floor}\nfloor-commit-mb 0\npriority 1\nevict-root {}\n",
             root.display(), d.join("tmp").display(), lock_name("evict-idle"), root.display()
         );
-        std::fs::write(d.join("machine.conf"), forge_config::fill_machine(&text).unwrap().0).unwrap();
+        std::fs::write(d.join("machine.conf"), forge_config::fill_machine(&text).unwrap().text).unwrap();
     };
     let run = || bare(&d).arg("--evict-idle").env("FORGE_MACHINE_CONF", d.join("machine.conf")).output().unwrap();
     machine("0");
@@ -235,7 +237,7 @@ fn an_evicted_build_directory_is_parked_and_comes_back_at_the_next_build() {
     std::fs::write(dir.join("debug/deps/a.rlib"), vec![1u8; 1 << 20]).unwrap();
     std::fs::write(dir.join("debug/incremental/x"), [2u8; 10]).unwrap();
     let text = format!(
-        "target {}/{{name}}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-ram-mb 0\nfloor-commit-mb 0\npriority 1\nevict-root {}\npark {}\npark-max-mb 100\n",
+        "target {}/{{name}}\ntemp {}\nlock {lock}\nbudget-s 40\nfloor-disk-mb 0\nfloor-commit-mb 0\npriority 1\nevict-root {}\npark {}\npark-max-mb 100\n",
         root.display(), d.join("tmp").display(), root.display(), park.display()
     );
     // The file is completed by the binary itself (`--fill-machine`), as `--install` and the installers do.
@@ -290,8 +292,22 @@ fn eater() {
     play_role();
 }
 
+/// One memory reserve for the machine: the number forge watches is the memory door's own.
+#[test]
+fn the_ram_floor_is_the_memory_doors_own() {
+    let d = scratch("floor");
+    conf(&d, &d.join("target"), &lock_name("floor"), "");
+    let machine = d.join("admit.conf");
+    std::fs::write(&machine, "floor-mb 1234\n").unwrap();
+    let o = forge(&d, &["--status"], &[("ADMIT_MACHINE_CONF", machine.to_str().unwrap())]);
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("floors 0/1234/0"), "{out}{}", said(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// The memory door (admit) refuses, by name and before anything starts, a build the machine cannot hold:
-/// here its floor alone is more than any machine has. Exit 4, the runner never ran.
+/// here its floor alone is more than any machine has. Exit 4, the runner never ran. ⚠️ Refused BY THE DOOR, never by
+/// forge's own look at the same reserve: the door is the one that knows whether waiting can help.
 #[test]
 fn the_memory_door_refuses_a_build_the_machine_cannot_hold() {
     let d = scratch("door");

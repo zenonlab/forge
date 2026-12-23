@@ -130,7 +130,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
     if need_of == idle_need {
         say("nothing to recompile as far as the sources say: the door is asked what such a build takes, not a compilation's memory");
     }
-    let mut adm = match admission(&s.lock, Some(&need_of), s.floor_ram_mb, &target, u32::MAX) {
+    let mut adm = match admission(&s.lock, Some(&need_of), forge_os::ram_floor_mb(), &target, u32::MAX) {
         Ok(a) => a,
         Err(e) => {
             say(&e);
@@ -148,7 +148,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             journal(s, &l);
         }
         make_room(s, &work, &target);
-        if let Some(c) = forge_decide::crossed(forge_os::reading(&target), f) {
+        // 🛑 RAM still short is the memory door's to judge, never refused here: it waits (bounded) for what others
+        // hold and refuses only what waiting cannot give. Two judges of one reserve disagreed (2026-12-23).
+        if let Some(c) = forge_decide::crossed(forge_os::reading(&target), Floors { ram_mb: 0, ..f }) {
             say(&format!("REFUSED: {c}, nothing idle left to evict{}", if s.make_room.is_empty() { "" } else { " and make-room did not clear it" }));
             journal(s, &format!("refused: {c}"));
             return REFUSED;
@@ -263,7 +265,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 if forge_decide::readmit_after_room(readmitted, !s.make_room.is_empty()) {
                     readmitted = true;
                     drop(adm);
-                    adm = match admission(&s.lock, Some(&need_of), s.floor_ram_mb, &target, u32::MAX) {
+                    adm = match admission(&s.lock, Some(&need_of), forge_os::ram_floor_mb(), &target, u32::MAX) {
                         Ok(a) => a,
                         Err(e) => {
                             say(&e);
@@ -287,7 +289,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                         say(&l);
                         journal(s, &l);
                         drop(adm);
-                        adm = match admission(&s.lock, Some(&need_of), s.floor_ram_mb, &target, fewer) {
+                        adm = match admission(&s.lock, Some(&need_of), forge_os::ram_floor_mb(), &target, fewer) {
                             Ok(a) => a,
                             Err(e) => {
                                 say(&e);
@@ -386,7 +388,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 }
                 if given.is_empty() && let Some(c) = forge_decide::crossed(forge_os::reading(&target), f) {
                     let now = forge_os::reading(&target);
-                    let ram_low = forge_decide::pressure(forge_os::memory_left(now), s.floor_ram_mb, None);
+                    let ram_low = forge_decide::pressure(forge_os::memory_left(now), forge_os::ram_floor_mb(), None);
                     // Only the RAM reserve crossed, alone, where the kernel reports stalls (Linux): the kernel
                     // decides, never this floor alone (forge_decide::cut_alone; measured on the 2 GB VM).
                     let kernel_decides = ram_low && others.is_empty() && psi.is_some() && forge_decide::crossed(now, forge_decide::Floors { ram_mb: 0, ..f }).is_none();
@@ -419,14 +421,14 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                         }
                     }
                 }
-            } else if forge_decide::pressure(forge_os::memory_left(r), s.floor_ram_mb, psi) {
+            } else if forge_decide::pressure(forge_os::memory_left(r), forge_os::ram_floor_mb(), psi) {
                 let left = forge_os::memory_left(r).map_or("unknown".into(), |m| format!("{m} MB"));
-                let why = format!("memory pressure (memory left {left}, reserve {} MB{})", s.floor_ram_mb, psi.map_or(String::new(), |p| format!(", PSI full avg10 {p:.1} %")));
+                let why = format!("memory pressure (memory left {left}, reserve {} MB{})", forge_os::ram_floor_mb(), psi.map_or(String::new(), |p| format!(", PSI full avg10 {p:.1} %")));
                 gave_way = yield_now(why.clone());
                 // ⚠️ Alone with ONE job and the machine really failing (its reserve eaten, or the OS killer's own
                 // stall held, forge_decide::cut_alone): this machine cannot hold this build. Cut it rather than
                 // let the whole machine thrash. A milder stall keeps going: a cut throws the build away.
-                let reserve_eaten = forge_decide::pressure(forge_os::memory_left(r), s.floor_ram_mb, None);
+                let reserve_eaten = forge_decide::pressure(forge_os::memory_left(r), forge_os::ram_floor_mb(), None);
                 if gave_way.is_none() && others.is_empty() && forge_decide::cut_alone(reserve_eaten, psi.is_some(), high_since.map(|t| t.elapsed().as_secs())) {
                     end(&mut guard, &format!("CUT: {why} with a single job and nothing else building: this machine cannot hold this build"));
                     return CUT;
@@ -553,7 +555,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 if CALLER_GONE.load(std::sync::atomic::Ordering::SeqCst) {
                     caller_ended();
                 }
-                adm = match admission(&lock, Some(&need_of), s.floor_ram_mb, &target, jobs) {
+                adm = match admission(&lock, Some(&need_of), forge_os::ram_floor_mb(), &target, jobs) {
                     Ok(a) => a,
                     Err(e) => {
                         say(&e);
