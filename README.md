@@ -151,6 +151,7 @@ Then write `forge-machine.conf` beside the forge executable (keys below) for thi
     stack install --public | --private [--build-own "<reason>"]   once, in a new Rust project
     stack check                                                   red while a piece is missing
     stack bump <crate>                                            moves a git pin to its published HEAD
+    stack release <message file> [--plan] <folder>...              publishes, then carries every project pinning it
     stack fleet [--hook] [--exceptions <file>] <folder>...        every Rust repository under the folders
 `stack.conf` (closed keys) declares visibility, the shared gates (`assay gates`) run before every commit,
 the commit language and the build (forge, or a declared own script). `gates all`, or `gates all except a,b
@@ -167,12 +168,19 @@ A git dependency pinned to a full commit (`rev = "<40 hex>"`) whose `Cargo.lock`
 after `#`) is red for `stack check` and refused by the pre-commit hook: a `rev` moved by hand builds the old code.
 `stack bump <crate>` is the one way to move such a pin: it reads the published HEAD (`git ls-remote`), rewrites
 that one `rev`, runs `cargo update -p <crate>`, checks the lock builds it, and puts the manifest back on failure.
-Linux binaries from a Windows machine: `forge --conf forge-linux.conf build --release -q -p stack` (runs
-`tools/build-linux.sh` in the Linux of `linux`, target in memory).
+Linux binaries from a Windows machine: `forge --linux build --release -q` (cargo in the Linux of `linux`, target in
+memory), then `forge --linux --install stack //usr/local/bin` (two slashes: Git Bash rewrites a path with one).
 `stack fleet` runs `stack check` on every git repository tracking a Cargo.toml directly under the folders,
 all at once: red on a gap, on an exception for a complete or missing repository, and when it found none.
 Exceptions: `<repository folder> protection <reason>` per line. `--hook` prints to stdout and exits 0,
 for a session-start hook whose harness reads stdout only then.
+
+`stack release <message file> <folder>...`, run in the project to release, plays the whole chain: that project, then
+every project under the folders that pins it, each after all it pins: pin and lock moved and committed, tests proven,
+mutants played, published, release-built and installed (only the programs already installed beside `stack`). Facts are
+measured again after every step, so a release cut anywhere is resumed by the same command. A project holding work of
+its own names its message with `--for <project>=<message file>`; `--plan` says the first step each owes and does
+nothing. Each repository names the variable holding its token: `git config stack.publishTokenVar <VARIABLE>`.
 
 Zero third-party crates; one dependency of ours, `admit` (zenonlab/admit, std only), the memory door every
 build goes through: started only if the machine holds its ceiling, then held under it by the kernel.

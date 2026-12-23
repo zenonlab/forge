@@ -170,6 +170,39 @@ pub struct Settings {
 /// writes `runner {linux} sh build.sh` once, and the same forge.conf works on both (never WSL in a project).
 pub const LINUX: &str = "{linux}";
 
+/// Where a Linux build of project `name` lands: memory, never a Windows drive seen through WSL (slow, and SSD wear).
+pub fn linux_target(name: &str) -> String {
+    format!("/dev/shm/{name}")
+}
+
+/// `forge --linux`: the project text of the SAME project built by this machine's Linux (`{linux}`), its own name (its
+/// need, lock and directory are never the Windows build's). The one way for every repository: no copied conf or script.
+/// A project whose runner already goes through `{linux}` is refused: plain `forge` builds it there.
+pub fn linux_project(text: &str) -> Result<String, String> {
+    let key = |k: &str| text.lines().map(str::trim).find_map(|l| l.strip_prefix(k)?.strip_prefix(' ')).map(str::trim);
+    if key("runner").is_some_and(|r| r.contains(LINUX)) {
+        return Err("REFUSED: this project already builds on Linux (its `runner`): run forge without --linux".into());
+    }
+    let name = key("name").ok_or("REFUSED: forge.conf: \"name\" missing")?;
+    let workdir = key("workdir").ok_or("REFUSED: forge.conf: \"workdir\" missing")?;
+    Ok(format!("name {name}-linux\nworkdir {workdir}\nrunner {LINUX} env CARGO_TARGET_DIR={} cargo\n", linux_target("{name}")))
+}
+
+/// `forge --linux --install <binary> <folder>`: the command that copies the release binary into a folder of that Linux,
+/// through the same runner: an absolute Linux path, or one relative to where forge runs. A Windows path is refused by
+/// name (Git Bash rewrites `/usr/…` into one).
+pub fn linux_install(runner: &[String], name: &str, binary: &str, folder: &str) -> Result<Vec<String>, String> {
+    let through = runner.iter().position(|w| w == "env").ok_or("REFUSED: no Linux runner")?;
+    if folder.contains([':', '\\']) {
+        return Err(format!("REFUSED: {folder} is not a folder of the Linux side (from Git Bash write //usr/local/bin)"));
+    }
+    // Git Bash keeps a doubled first slash as written.
+    let folder = format!("{}{}", if folder.starts_with('/') { "/" } else { "" }, folder.trim_matches('/'));
+    let mut words = runner[..through].to_vec();
+    words.extend(["install".into(), "-m".into(), "755".into(), format!("{}/release/{binary}", linux_target(name)), format!("{folder}/{binary}")]);
+    Ok(words)
+}
+
 /// Words of one command; an empty command is refused by name.
 fn words(key: &str, v: &str) -> Result<Vec<String>, String> {
     let w: Vec<String> = v.split_whitespace().map(String::from).collect();
@@ -459,6 +492,26 @@ mod tests {
         assert_eq!(parse(&FULL, "", &env).unwrap().target, "R:\\other");
         let env = |k: &str| (k == "FORGE_BUDGET_S").then(|| "90".to_string());
         assert_eq!(parse(&FULL, "", &env).unwrap().budget_s, 90);
+    }
+
+    /// `--linux`: the machine says how (`linux`), the project says nothing more. Sabotage: the Windows name kept.
+    #[test]
+    fn a_linux_build_is_the_same_project_through_this_machines_linux() {
+        let machine = |l: &str| FULL.lines().filter(|x| !["name ", "workdir ", "runner ", "linux "].iter().any(|k| x.starts_with(k))).collect::<Vec<_>>().join("\n") + "\nlinux " + l + "\n";
+        let text = linux_project("# c\nname app\nworkdir sub\n").unwrap();
+        let s = parse(&text, &machine("wsl -d arch --"), &no_env).unwrap();
+        assert_eq!((s.name.as_str(), s.workdir.as_str()), ("app-linux", "sub"));
+        let runner = s.runner.unwrap();
+        assert_eq!(runner.join(" "), "wsl -d arch -- env CARGO_TARGET_DIR=/dev/shm/app-linux cargo");
+        assert_eq!(linux_install(&runner, "app-linux", "app", "/usr/local/bin/").unwrap().join(" "), "wsl -d arch -- install -m 755 /dev/shm/app-linux/release/app /usr/local/bin/app");
+        assert_eq!(linux_install(&runner, "a", "app", "//usr/bin").unwrap().last().unwrap(), "/usr/bin/app");
+        assert_eq!(linux_install(&runner, "a", "app", "release").unwrap().last().unwrap(), "release/app");
+        assert!(linux_install(&runner, "a", "app", &format!("{}:/Git/usr/bin", 'D')).unwrap_err().contains("//usr/local/bin"));
+        assert!(linux_install(&["cargo".into()], "a", "app", "/bin").is_err());
+        let here = parse(&text, &machine("none"), &no_env).unwrap().runner.unwrap();
+        assert_eq!(here[0], "env", "on Linux itself: directly");
+        assert!(linux_project("name p\nworkdir .\nrunner {linux} sh b.sh\n").unwrap_err().contains("already builds on Linux"));
+        assert!(linux_project("workdir .\n").is_err() && linux_project("name p\n").is_err());
     }
 
     #[test]

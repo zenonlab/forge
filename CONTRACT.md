@@ -186,11 +186,16 @@ changing its clause in the same commit.
   with `admit::decide::GAVE_UP` (« gave up after N s of waiting »), and whoever held the room keeps it. While a
   build waits at the door its place reserves 0 MB (`door_wait`, the ONE waiting call); once admitted it writes back
   its reservation, its start time (the youngest gives way) and `alone` read again (a crowded need stays provisional).
+  A build that waits at the door RUNS NOTHING (2026-12-23): its place says 0 job, no arbiter counts it (`building`), an
+  unmeasured build starts beside it, and going to wait wakes, by the kernel, every build that waited for it (a second
+  lock per place, held only while the build runs).
   A build waiting for a place wakes with WHICHEVER build ends first (`PlaceWatch`), never the oldest alone; a second
   build of the same project waits for its directory under the same limit, the wait declared to the door's reports
   (`hold_directory`), so a caller that times the build takes it off.
   Tests: `forge-decide::a_wait_past_its_limit_exits_unknown_never_refused`, `forge-os::a_wait_for_a_place_ends_at_its_limit`,
-  `a_wait_for_a_place_ends_with_whichever_build_ends_first`, `a_wait_for_a_build_directory_ends_at_its_limit_or_with_its_holder`,
+  `a_wait_for_a_place_ends_with_whichever_build_ends_first`,
+  `a_build_that_waits_at_the_door_wakes_the_others_and_counts_for_nothing`,
+  `needs::an_unmeasured_build_never_waits_for_one_that_waits_at_the_door`, `a_wait_for_a_build_directory_ends_at_its_limit_or_with_its_holder`,
   `needs::a_second_build_of_a_project_starts_when_the_first_ends`,
   `forge::a_build_waits_at_the_door_only_through_door_wait`.
 - F18. ONE list of keys (2026-12-20): `forge_config::KEYS` splits into `REQUIRED` and `OFF` (each optional key's
@@ -253,6 +258,8 @@ changing its clause in the same commit.
   test known red here was published, the public CI said it). It asks `assay proven` (assay C38), which judges HEAD's
   tree with the marks and the selector of the bench itself; only exit 0 publishes, an answer that cannot judge is
   refused. Decision `stack_plan::proof_refusal`; test `a_publication_needs_every_test_green_on_the_committed_code`.
+  A red CI none of whose bad jobs ever got a machine (0 step played, `never_taken`) judged nothing: said by name, let
+  through (test `a_ci_job_no_machine_took_is_not_a_red_and_one_that_played_is`).
 - F27. On a machine that installed the door, a cargo NOT started by forge is refused by cargo itself, whoever starts it
   (2026-12-23; a `cargo.exe` typed or scripted on Windows was counted by nobody). `forge --install cargo-through-forge
   <folder>` writes `build.rustc-wrapper` into the user's cargo config (`with_door`: never over another wrapper); cargo
@@ -287,3 +294,17 @@ changing its clause in the same commit.
   machine. One door, `admit::end_group` / `admit::end_one`, whose target is never 0, 1, -1 nor a number too big for a
   pid. Tests: `a_green_build_ends_what_it_left_behind_without_the_kill_program` (the real binary with another `kill`
   first on PATH; the CI plays it again as root on Ubuntu); shared gate `group-kill` (assay C21).
+- F31. One command carries a published project through every project that pins it (2026-12-23; the by-hand chain published
+  forge twice on an older admit). `stack release` orders the projects (`release_order`: each after all it pins, a circle
+  refused), then plays for each the first step it owes, in one order: move, prove, mutate, publish, install
+  (`next_step`); facts are measured again after each, a step that changed nothing is refused (`step_to_play`). A move that
+  fails puts the project back; uncommitted work is never touched; work of its own is never published under a written
+  message (`pure_move`). Tests: `a_project_owes_its_steps_in_one_order_and_none_is_skipped`,
+  `a_release_moves_and_commits_a_user_then_stops_at_the_proof_it_cannot_have` (real repositories, real cargo).
+- F32. A project's Linux build is forge's, never a conf and a script copied in each repository (2026-12-23: three copies).
+  First argument `--linux`: the same project, named `<name>-linux` (its own need, lock and directory), its cargo run by
+  this machine's `linux` command into `/dev/shm/<name>-linux`. `--linux --install <binary> <folder>` copies the release
+  binary there through the same command, refused when a source is newer than the last whole release build. A project whose
+  runner already goes through `{linux}` is refused. Tests:
+  `a_linux_build_is_the_same_project_through_this_machines_linux`,
+  `a_linux_binary_is_installed_through_the_machines_linux_never_older_than_its_sources`.

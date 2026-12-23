@@ -10,8 +10,10 @@
 
 mod hooks;
 mod publish;
+mod release;
 pub use hooks::{hook_line, hook_with_line, hooks_not_executable, lacks_hook_line, names_the_publisher, URL};
-pub use publish::{basic_auth, ci_refusal, mutate_paths, mutation_refusal, private_trailers, proof_refusal};
+pub use publish::{basic_auth, ci_refusal, mutate_paths, mutation_refusal, named_lines, never_taken, private_trailers, proof_refusal, run_id, token, RED_JOBS};
+pub use release::{all_committed, ended_green, git_pins, move_message, next_step, programs, pure_move, release_args, release_order, same_url, step_to_play, Facts, Project, ReleaseArgs, Step};
 
 /// Every key of `stack.conf`, closed list, every key required.
 pub const KEYS: [&str; 4] = ["visibility", "gates", "commit-language", "build"];
@@ -113,10 +115,14 @@ pub fn parse(text: &str, known: &[String]) -> Result<StackConf, String> {
     Ok(StackConf { public, english_commits, build, skipped_reason: if skipped.is_empty() { None } else { gates_comment }, skipped })
 }
 
+/// Every text file, LF in git and on disk (12/12: each commit printed LF -> CRLF warnings). Always the FIRST line: in
+/// git the last matching line wins, so posed below it would undo a project's own exception (`*.bat text eol=crlf`).
+const ATTRIBUTES_ALL: &str = "* text=auto eol=lf";
+
 /// `.gitattributes` lines every project carries: hooks in LF (a CRLF hook breaks `sh` on a Windows clone), and the
 /// sources, docs and manifests in LF on EVERY system: a test that reads its own source (`include_str!`) sees the
 /// same bytes everywhere (2026-12-17: admit's CI red on Windows for days, a source split on "\n" in a CRLF checkout).
-pub const ATTRIBUTES_LINES: [&str; 4] = [".githooks/* text eol=lf", "*.rs text eol=lf", "*.md text eol=lf", "*.toml text eol=lf"];
+pub const ATTRIBUTES_LINES: [&str; 5] = [ATTRIBUTES_ALL, ".githooks/* text eol=lf", "*.rs text eol=lf", "*.md text eol=lf", "*.toml text eol=lf"];
 
 /// The lines of `ATTRIBUTES_LINES` the file lacks.
 pub fn attributes_missing(existing: Option<&str>) -> Vec<&'static str> {
@@ -134,7 +140,10 @@ pub fn attributes_with(existing: Option<&str>) -> Option<String> {
     if !t.is_empty() && !t.ends_with('\n') {
         t.push('\n');
     }
-    for l in missing {
+    if missing.contains(&ATTRIBUTES_ALL) {
+        t.insert_str(0, &format!("{ATTRIBUTES_ALL}\n"));
+    }
+    for l in missing.into_iter().filter(|l| *l != ATTRIBUTES_ALL) {
         t.push_str(l);
         t.push('\n');
     }
@@ -619,11 +628,11 @@ mod tests {
     fn attributes_and_names() {
         assert_eq!(
             attributes_with(Some("*.rs text")).unwrap(),
-            "*.rs text\n.githooks/* text eol=lf\n*.rs text eol=lf\n*.md text eol=lf\n*.toml text eol=lf\n"
+            "* text=auto eol=lf\n*.rs text\n.githooks/* text eol=lf\n*.rs text eol=lf\n*.md text eol=lf\n*.toml text eol=lf\n"
         );
-        assert_eq!(attributes_with(Some(".githooks/* text eol=lf\n")).unwrap(), ".githooks/* text eol=lf\n*.rs text eol=lf\n*.md text eol=lf\n*.toml text eol=lf\n");
-        assert_eq!(attributes_with(Some("# x\n.githooks/* text eol=lf\n*.rs text eol=lf\n*.md text eol=lf\n*.toml text eol=lf\n")), None);
-        assert_eq!(attributes_missing(Some("*.md text eol=lf")), vec![".githooks/* text eol=lf", "*.rs text eol=lf", "*.toml text eol=lf"]);
+        assert_eq!(attributes_with(Some("*.bat text eol=crlf\n.githooks/* text eol=lf\n")).unwrap(), "* text=auto eol=lf\n*.bat text eol=crlf\n.githooks/* text eol=lf\n*.rs text eol=lf\n*.md text eol=lf\n*.toml text eol=lf\n");
+        assert_eq!(attributes_with(Some("# x\n* text=auto eol=lf\n.githooks/* text eol=lf\n*.rs text eol=lf\n*.md text eol=lf\n*.toml text eol=lf\n")), None);
+        assert_eq!(attributes_missing(Some("*.md text eol=lf")), vec!["* text=auto eol=lf", ".githooks/* text eol=lf", "*.rs text eol=lf", "*.toml text eol=lf"]);
         assert_eq!(project_name("ctxroute-rs"), "ctxroute-rs");
         assert_eq!(project_name("Mon Projet"), "mon-projet");
         let c = initial_conf(false, &[("english", 3)], &Build::Forge, true);

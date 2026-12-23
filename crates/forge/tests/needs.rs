@@ -192,3 +192,20 @@ fn a_second_build_of_a_project_starts_when_the_first_ends() {
     let _ = { first }.wait();
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A build that waits at the memory door runs nothing: a build never measured, which starts only when nothing runs, starts
+/// at once beside it, and measures itself as a lone one (F17). Paid 2026-12-19: 45 min behind a build that never started.
+#[test]
+fn an_unmeasured_build_never_waits_for_one_that_waits_at_the_door() {
+    let d = scratch("behind");
+    let lock = lock_name("behind");
+    conf(&d, &d.join("target"), &lock, "");
+    let mut waiting = forge_os::take_place(&lock, 5_000, 0, 4).unwrap().expect("the test takes a place first");
+    waiting.waits(&lock);
+    let o = forge(&d, &["--version"], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert!(!said(&o).contains("waiting for room"), "{}", said(&o));
+    assert!(forge_os::read_need(project(&lock)).is_some(), "measured as a build that ran alone");
+    drop(waiting);
+    let _ = std::fs::remove_dir_all(&d);
+}

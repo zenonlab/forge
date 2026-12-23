@@ -20,7 +20,7 @@ use arbiter::{Admitted, admission, door_wait, hold_directory, say_short_grant};
 use evict::{evict_idle, evict_until_clear, floors, idle, make_room, make_room_while};
 use forge_config::Settings;
 use forge_decide::{CUT, Floors, Idle, OVER_BUDGET, OVER_CEILING, REFUSED, STAMP, CACHE_MARK};
-use install::{door_is_set, fill_machine_file, install};
+use install::{door_is_set, fill_machine_file, install, install_linux};
 use project::{cache_fingerprint, hold_lock, journal, load, machine_file, newest_source, status};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -35,6 +35,8 @@ const LEASE_FILE: &str = ".forge-lease";
 const MACHINE_FILE: &str = "forge-machine.conf";
 /// Variable naming the lock forge holds for its child (`hand_down`): its value is the lock's name.
 const LOCK_HELD: &str = "FORGE_LOCK_HELD";
+/// First argument: this command is for the project's Linux build (`forge_config::linux_project`).
+const LINUX_FLAG: &str = "--linux";
 /// Journal size cap: past it, the older half is dropped.
 const JOURNAL_MAX: u64 = 256 * 1024;
 
@@ -232,7 +234,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         let mut lending = lend::Lending::new(&temp, wsl.is_some());
         env.extend(lending.env());
         if !adm.alone || adm.jobs < u32::try_from(forge_os::places()).unwrap_or(u32::MAX) {
-            say(&format!("{} job(s), beside {} build(s)", adm.jobs, forge_os::running(&s.lock, Some(adm.place.index)).len()));
+            say(&format!("{} job(s), beside {} build(s)", adm.jobs, forge_os::building(forge_os::running(&s.lock, Some(adm.place.index))).len()));
         }
         // ⚠️ The build's tree dies with forge, however forge dies (forge_os::TreeGuard): `guard` is released on
         // every path where forge itself ends the build, NEVER dropped silently.
@@ -389,7 +391,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
-            let others = forge_os::running(&s.lock, Some(adm.place.index));
+            let others = forge_os::building(forge_os::running(&s.lock, Some(adm.place.index)));
             crowded |= !others.is_empty();
             let youngest = others.iter().all(|o| o.started <= adm.place.started);
             let give_way = forge_decide::on_pressure(youngest, others.is_empty(), adm.jobs);
@@ -655,6 +657,7 @@ fn main() {
     if args.len() == 2 && args[0] == "--fill-machine" {
         std::process::exit(fill_machine_file(Path::new(&args[1])));
     }
+    let linux = args.first().is_some_and(|a| a == LINUX_FLAG);
     let code = match load(&mut args) {
         Err(e) => {
             say(&e);
@@ -667,13 +670,14 @@ fn main() {
                 println!("{}", s.target);
                 0
             }
+            Some("--install") if args.len() == 3 && linux => install_linux(&s, &args[1], &args[2]),
             Some("--install") if args.len() == 3 => install(&s, &args[1], &forge_os::native_folder(&args[2])),
             Some("--check") => {
                 println!("forge.conf read whole: OK ({})", conf.display());
                 0
             }
             None => {
-                say("usage: forge [--conf <file>] <cargo arguments> | --status | --check");
+                say("usage: forge [--linux] [--conf <file>] <cargo arguments> | --status | --check");
                 REFUSED
             }
             Some(_) => build(&conf, &s, &args),

@@ -17,6 +17,34 @@ pub fn ci_refusal(runs: &str, message: &str) -> Option<String> {
     })
 }
 
+/// The `gh run view --json jobs` filter `never_taken` reads: one line `<conclusion> <steps played> <name>` per job that
+/// did not end well.
+pub const RED_JOBS: &str = r#".jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.conclusion) \(.steps | length) \(.name)""#;
+
+/// The id of the run `ci_refusal` judged.
+pub fn run_id(runs: &str) -> Option<String> {
+    let digits: String = runs.split("\"databaseId\":").nth(1)?.chars().take_while(char::is_ascii_digit).collect();
+    Some(digits).filter(|d| !d.is_empty())
+}
+
+/// The jobs of a red run, when NONE of them ever ran: the CI had no machine to give (« not acquired by Runner »,
+/// 2026-12-23: a Mac never attributed blocked three publications). They judged nothing, so they are not a red.
+/// WARNING: one job that played one step, or that failed, keeps the whole run red; an unreadable list too.
+pub fn never_taken(jobs: &str) -> Option<String> {
+    let names: Option<Vec<&str>> = jobs.lines().filter(|l| !l.trim().is_empty()).map(|l| l.strip_prefix("cancelled 0 ")).collect();
+    names.filter(|n| !n.is_empty()).map(|n| n.join(", "))
+}
+
+/// The non-empty lines of what a program listed.
+pub fn named_lines(said: &str) -> Vec<String> {
+    said.lines().filter(|l| !l.trim().is_empty()).map(String::from).collect()
+}
+
+/// The push token the variable `var` holds; unset or empty is refused by the variable's name, never by git an hour later.
+pub fn token(var: &str, value: Option<String>) -> Result<String, String> {
+    value.filter(|t| !t.is_empty()).ok_or_else(|| format!("REFUSED: {var} is unset"))
+}
+
 /// The `mutate-paths` patterns of an `assay.conf` (git pathspecs): empty = the project mutates nothing.
 pub fn mutate_paths(assay_conf: &str) -> Vec<String> {
     assay_conf.lines().filter_map(|l| l.trim().strip_prefix("mutate-paths ")).flat_map(|v| v.split_whitespace().map(String::from)).collect()
@@ -131,6 +159,26 @@ mod tests {
         let m = "Add a door\n\nCo-Authored-By: someone <a@b.c>\nmeasured: x\nclaude-SESSION: https://x\nRe-session note: fine";
         assert_eq!(private_trailers(m), vec![3, 5]);
         assert!(private_trailers("Add a door\n\nThe session: kept\n").is_empty());
+    }
+
+    #[test]
+    fn a_token_is_refused_by_its_variable_and_a_list_has_no_empty_name() {
+        assert_eq!(token("A_PAT", Some("t".into())), Ok("t".into()));
+        assert_eq!(token("A_PAT", Some(String::new())), Err("REFUSED: A_PAT is unset".into()));
+        assert!(token("A_PAT", None).is_err());
+        assert_eq!(named_lines("a\n\n b\n"), ["a", " b"]);
+        assert!(named_lines("").is_empty());
+    }
+
+    /// Sabotages: a job that played read as never taken, an unreadable list read as « nothing ran ».
+    #[test]
+    fn a_ci_job_no_machine_took_is_not_a_red_and_one_that_played_is() {
+        assert_eq!(never_taken("cancelled 0 test (macos-latest)\n").as_deref(), Some("test (macos-latest)"));
+        assert_eq!(never_taken("cancelled 0 a\ncancelled 7 b\n"), None, "b was cut while it played");
+        assert_eq!(never_taken("cancelled 0 a\nfailure 0 b\n"), None);
+        assert_eq!(never_taken("\n"), None);
+        assert_eq!(run_id(r#"[{"conclusion":"failure","databaseId":51383474104,"status":"completed"}]"#).as_deref(), Some("51383474104"));
+        assert_eq!(run_id("[]"), None);
     }
 
     #[test]

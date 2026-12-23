@@ -15,7 +15,7 @@ pub(crate) struct Admitted {
 }
 
 /// THE TRINITY, rule 3 (2026-12-20): the ONE way a build waits at the memory door. While it waits its place reserves
-/// NOTHING, so a build that fits starts beside it (paid 2026-12-07, 12-19, 12-20: a waiting build kept up to 5 590 MB
+/// NOTHING and counts as no build running, so any other build, measured or not, starts beside it (paid 2026-12-07, 12-19, 12-20: a waiting build kept up to 5 590 MB
 /// reserved 18 min, 45 min, 39 min, every other build waited behind it with no cargo running). Once admitted, three
 /// earlier decisions are kept, each by name (read from their commits before this change):
 /// - 18bb2c0 « the youngest gives way »: `started` becomes the moment it really starts, never when it queued;
@@ -25,15 +25,15 @@ pub(crate) struct Admitted {
 /// ⚠️ NEVER call `forge_os::start` with `wait: true` anywhere else (test `a_build_waits_at_the_door_only_through_door_wait`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn door_wait(s: &Settings, adm: &mut Admitted, job: &str, beside: u64, needs: &[&str], program: &str, args: &[String], work: &Path, env: &[(&str, String)], wsl_unit: Option<&str>, waited: &mut Duration) -> Result<(std::process::Child, forge_os::TreeGuard), String> {
-    adm.place.reserve(&s.lock, 0, 0, adm.jobs);
+    adm.place.waits(&s.lock);
     let at_door = Instant::now();
     let r = forge_os::start(job, adm.ceiling, beside, s.priority, true, adm.jobs, needs, program, args, work, env, wsl_unit);
     *waited += at_door.elapsed();
     let ram = forge_os::memory_left(forge_os::reading(work));
     adm.place.started = forge_os::now_ms();
-    adm.place.reserve(&s.lock, adm.reserved, ram.unwrap_or(0), adm.jobs);
+    adm.place.runs(&s.lock, adm.reserved, ram.unwrap_or(0), adm.jobs)?;
     adm.start_ram = ram;
-    adm.alone = forge_os::running(&s.lock, Some(adm.place.index)).is_empty();
+    adm.alone = forge_os::building(forge_os::running(&s.lock, Some(adm.place.index))).is_empty();
     r
 }
 
@@ -59,15 +59,17 @@ pub(crate) fn admission(lock: &str, project: Option<&str>, reserve_mb: u64, dir:
         let arbiter = forge_os::lock(lock)?;
         let ram = forge_os::memory_left(forge_os::reading(dir));
         let run = forge_os::running(lock, None);
+        // Who waits at the memory door runs nothing: never waited for, never « beside » a measure.
+        let busy = forge_os::building(run.clone()).len();
         let need = ram.and(project.and_then(forge_os::need_now));
         let room = ram.map_or(0, |r| forge_decide::room(r, reserve_mb, still_reserved(&run, r), forge_os::door_promised_mb()));
-        if let forge_decide::Admit::Start { jobs } = forge_decide::admit(room, run.len(), need, cores) {
+        if let forge_decide::Admit::Start { jobs } = forge_decide::admit(room, busy, need, cores) {
             let jobs = jobs.min(cap.max(1));
             // Unmeasured: it reserves ALL the room (nothing starts beside it until it is measured).
             let reserved = need.map_or(room, |n| n.reserve(jobs));
             if let Some(place) = forge_os::take_place(lock, reserved, ram.unwrap_or(0), jobs)? {
                 drop(arbiter);
-                return Ok(Admitted { place, jobs, start_ram: ram, alone: run.is_empty(), ceiling: forge_decide::ceiling(need, reserved, room), reserved });
+                return Ok(Admitted { place, jobs, start_ram: ram, alone: busy == 0, ceiling: forge_decide::ceiling(need, reserved, room), reserved });
             }
         }
         drop(arbiter);
@@ -78,13 +80,13 @@ pub(crate) fn admission(lock: &str, project: Option<&str>, reserve_mb: u64, dir:
             // 🛑 This wait is declared in the caller's wait report (admit's ONE writer, closed when this function
             // returns): a bench takes it off its limit (2026-12-20: a bench step cut at 60 s, its build green).
             declared.get_or_insert_with(|| forge_os::admit::waiting("arbiter"));
-            say(&format!("waiting for room: {} build(s) running, {room} MB free beside them, this build needs {}", run.len(), need.map_or("an unmeasured amount".into(), |n| format!("{} MB a job, {} MB at most", n.per_job_mb, n.whole_mb))));
+            say(&format!("waiting for room: {busy} build(s) running, {room} MB free beside them, this build needs {}", need.map_or("an unmeasured amount".into(), |n| format!("{} MB a job, {} MB at most", n.per_job_mb, n.whole_mb))));
             told = true;
         }
         // ⚠️ NEVER `wait_place` here (no limit): the waiter gives up, holding nothing (no place taken yet).
         let left = Duration::from_millis(forge_os::until_limit_ms(limit_s, began.elapsed().as_millis()));
-        if left.is_zero() || !watch.wait_any_within(run.iter().map(|r| r.index), left)? {
-            return Err(format!("{}{} s of waiting for room (wait-limit-s: never an endless wait): {} build(s) running, {room} MB free beside them", forge_os::GAVE_UP, began.elapsed().as_secs(), run.len()));
+        if !watch.wait_any_within(&run, left)? {
+            return Err(format!("{}{} s of waiting for room (wait-limit-s: never an endless wait): {busy} build(s) running, {room} MB free beside them", forge_os::GAVE_UP, began.elapsed().as_secs()));
         }
     }
 }

@@ -100,7 +100,11 @@ pub(crate) fn load(args: &mut Vec<String>) -> Result<(PathBuf, Settings), String
             find_conf(&cwd).ok_or_else(|| format!("REFUSED: no forge.conf in {} or above", cwd.display()))?
         }
     };
-    let text = std::fs::read_to_string(&conf).map_err(|e| format!("REFUSED: {} unreadable ({e})", conf.display()))?;
+    let mut text = std::fs::read_to_string(&conf).map_err(|e| format!("REFUSED: {} unreadable ({e})", conf.display()))?;
+    if args.first().is_some_and(|a| a == LINUX_FLAG) {
+        args.remove(0);
+        text = forge_config::linux_project(&text)?;
+    }
     // The machine file: FORGE_MACHINE_CONF, else beside the forge executable. Absent = the project carries
     // every key itself (a machine without one is legal; a project then refuses on the first key it lacks).
     let (machine, absent) = machine_file()?;
@@ -182,9 +186,9 @@ pub(crate) fn status(conf: &Path, s: &Settings) -> i32 {
     println!("need on this machine: {}", forge_os::read_need(&s.name).map_or("not measured yet (builds alone)".into(), |n| format!("{} MB a job, {} MB at most", n.per_job_mb, n.whole_mb)));
     println!("cargo outside forge: {}", if door_is_set() { "refused" } else { "NOT refused" });
     let run = forge_os::running(&s.lock, None);
-    println!("{} build(s) running (at most {}, one per core)", run.len(), forge_os::places());
+    println!("{} build(s) running (at most {}, one per core)", forge_os::building(run.clone()).len(), forge_os::places());
     for r in run {
-        println!("  place {}: {} job(s), reserved {} MB, started {} s ago", r.index, r.jobs, r.reserved_mb, forge_os::now_ms().saturating_sub(r.started) / 1000);
+        println!("  {}", r.said(forge_os::now_ms()));
     }
     0
 }

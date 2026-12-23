@@ -35,6 +35,34 @@ pub(crate) fn fill_machine_file(p: &Path) -> i32 {
     0
 }
 
+/// `forge --linux --install <binary> <folder>`: the Linux release binary into a folder of this machine's Linux, never one
+/// older than its sources (the mark of the last whole release build, `write_release_seen`: its file is out of our reach).
+pub(crate) fn install_linux(s: &Settings, binary: &str, folder: &str) -> i32 {
+    let mut newest: Option<(u128, String)> = None;
+    newest_source(Path::new("."), &source_ms, &mut newest);
+    let words = forge_config::linux_install(s.runner.as_deref().unwrap_or_default(), &s.name, binary, folder);
+    let stale = forge_decide::stale_install(0, forge_os::read_release_seen(&s.name), newest.as_ref().map(|(t, p)| (*t, p.as_str())));
+    let done = words.and_then(|w| stale.map_or(Ok(w), Err)).and_then(|w| match std::process::Command::new(&w[0]).args(&w[1..]).status() {
+        Ok(st) if st.success() => Ok(()),
+        other => Err(format!("{} failed ({other:?})", w.join(" "))),
+    });
+    match done {
+        Ok(()) => {
+            say(&format!("{binary} installed in {folder} (Linux)"));
+            0
+        }
+        Err(why) => {
+            say(&format!("--install: {why}"));
+            REFUSED
+        }
+    }
+}
+
+/// When a file was written, in milliseconds since the epoch.
+fn source_ms(m: std::io::Result<std::fs::Metadata>) -> Option<u128> {
+    m.and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis())
+}
+
 /// `forge --install <binary> <folder>`: copies `<target>/release/<binary>` (exe suffix of this OS) into
 /// `<folder>`, the installed one renamed aside first, then removes EVERY old copy the OS lets go of and
 /// says which it kept (held by a running process). Born 2026-12-10: 7 copies piled up in a release folder,
@@ -50,10 +78,9 @@ pub(crate) fn install(s: &Settings, binary: &str, folder: &Path) -> i32 {
         say(&format!("--install: no folder {}", folder.display()));
         return REFUSED;
     }
-    let ms = |m: std::io::Result<std::fs::Metadata>| m.and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis());
     let mut newest: Option<(u128, String)> = None;
-    newest_source(Path::new("."), &ms, &mut newest);
-    if let Some(why) = forge_decide::stale_install(ms(std::fs::metadata(&built)).unwrap_or(0), forge_os::read_release_seen(&s.name), newest.as_ref().map(|(t, p)| (*t, p.as_str()))) {
+    newest_source(Path::new("."), &source_ms, &mut newest);
+    if let Some(why) = forge_decide::stale_install(source_ms(std::fs::metadata(&built)).unwrap_or(0), forge_os::read_release_seen(&s.name), newest.as_ref().map(|(t, p)| (*t, p.as_str()))) {
         say(&format!("--install: {why}"));
         return REFUSED;
     }

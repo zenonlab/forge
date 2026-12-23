@@ -4,6 +4,7 @@
 //!   stack check                                                    0 = everything there and green, 1 = said
 //!   stack hook pre-commit | stack hook commit-msg <file>           what the git hooks run
 //!   stack publish <message file>                                   the tree as one public commit (see `publish`)
+//!   stack release <message file> [--plan] [--for <project>=<message file>]... <folder>...   see `release`
 //!   stack fleet [--hook] [--exceptions <file>] <folder>...         every Rust repository under the folders (see `fleet`)
 //! What a project carries: `forge.conf` (compiles through forge) or a declared own build; `stack.conf`
 //! (visibility, gates, commit language); `.githooks/pre-commit` running `assay gates [--skip <gates>]`;
@@ -16,6 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
+mod release;
+
 fn say(s: &str) {
     eprintln!("stack: {s}");
 }
@@ -24,6 +27,13 @@ fn say(s: &str) {
 /// visits OTHER repositories, and a caller's `GIT_INDEX_FILE` (a git hook, a bench's copy) would make each of them
 /// answer from that one index. ⚠️ Never for the current repository: its pre-commit MUST read the index git hands it.
 static VISITING: OnceLock<Vec<String>> = OnceLock::new();
+
+/// From here on, git answers for the repository each call names (`VISITING`).
+fn visiting(here: &Path) -> Result<(), String> {
+    let tied = git(here, &["rev-parse", "--local-env-vars"]).ok_or("REFUSED: git does not name its per-repository variables")?;
+    let _ = VISITING.set(tied.lines().map(str::to_string).collect());
+    Ok(())
+}
 
 fn command(program: &str) -> Command {
     let mut c = Command::new(program);
@@ -77,7 +87,7 @@ fn hooks_not_executable(root: &Path, hooks: &Path) -> Vec<String> {
 
 /// assay's gates (`assay gates --list`): THE list, never a copy in stack (`stack_plan::parse_gate_list`).
 fn known_gates() -> Result<Vec<String>, String> {
-    let o = Command::new("assay").args(["gates", "--list"]).stdin(Stdio::null()).output().map_err(|e| format!("REFUSED: assay not on PATH ({e}): build it in the assay repository (forge build --release -p assay)"))?;
+    let o = command("assay").args(["gates", "--list"]).stdin(Stdio::null()).output().map_err(|e| format!("REFUSED: assay not on PATH ({e}): build it in the assay repository (forge build --release -p assay)"))?;
     let out = String::from_utf8_lossy(&o.stdout);
     if !o.status.success() {
         return Err(format!("REFUSED: `assay gates --list` failed ({}): install the current assay", out.trim()));
@@ -330,9 +340,7 @@ fn fleet(args: &[String]) -> Result<i32, String> {
         Some(f) => stack_plan::parse_fleet_exceptions(&std::fs::read_to_string(f).map_err(|e| format!("REFUSED: {f} unreadable ({e})"))?)?,
         None => Vec::new(),
     };
-    let here = std::env::current_dir().map_err(|e| e.to_string())?;
-    let tied = git(&here, &["rev-parse", "--local-env-vars"]).ok_or("REFUSED: git does not name its per-repository variables")?;
-    let _ = VISITING.set(tied.lines().map(str::to_string).collect());
+    visiting(&std::env::current_dir().map_err(|e| e.to_string())?)?;
     let mut repos: Vec<(String, PathBuf)> = Vec::new();
     let mut others: Vec<(String, PathBuf)> = Vec::new();
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -422,7 +430,7 @@ fn hook(args: &[String]) -> Result<i32, String> {
 
 /// The project's gates (`assay gates [--skip ...]`) in `dir`, output shown: Ok(true) = clean.
 fn gates_pass(dir: &Path, c: &StackConf) -> Result<bool, String> {
-    let st = Command::new("assay").arg("gates").args(stack_plan::gate_args(c)).current_dir(dir).stdin(Stdio::null()).status().map_err(|e| format!("REFUSED: assay not on PATH ({e})"))?;
+    let st = command("assay").arg("gates").args(stack_plan::gate_args(c)).current_dir(dir).stdin(Stdio::null()).status().map_err(|e| format!("REFUSED: assay not on PATH ({e})"))?;
     Ok(st.success())
 }
 
@@ -433,7 +441,7 @@ fn git_authed(root: &Path, header: &str, args: &[&str]) -> Result<(), String> {
 
 /// `git_authed` that also returns what git printed (ls-remote).
 fn git_authed_out(root: &Path, header: &str, args: &[&str]) -> Result<String, String> {
-    let o = Command::new("git").args(args).current_dir(root).stdin(Stdio::null()).stderr(Stdio::inherit())
+    let o = command("git").args(args).current_dir(root).stdin(Stdio::null()).stderr(Stdio::inherit())
         .envs([("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "http.extraHeader"), ("GIT_CONFIG_VALUE_0", header)])
         .output().map_err(|e| e.to_string())?;
     if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).into_owned()) } else { Err(format!("REFUSED: git {} failed (token, URL or network)", args[0])) }
@@ -447,22 +455,52 @@ fn git_authed_out(root: &Path, header: &str, args: &[&str]) -> Result<String, St
 /// `PERSONAL_DATA_GUARD_TERMS_FILE` (the private list the private-word gate reads).
 fn publish(args: &[String]) -> Result<i32, String> {
     let root = repo_root()?;
+    let file = args.first().ok_or("REFUSED: give the public commit message file (stack publish <file>)")?;
+    let msg = std::fs::read_to_string(file).map_err(|e| format!("REFUSED: {file} unreadable ({e})"))?;
+    publish_at(&root, &msg).map(|()| 0)
+}
+
+/// What the last mutation of `root` leaves unproven on HEAD (`stack_plan::mutation_refusal`); a project that mutates
+/// nothing has no gap.
+fn mutation_gap(root: &Path) -> Option<String> {
+    let paths = stack_plan::mutate_paths(&std::fs::read_to_string(root.join("assay.conf")).unwrap_or_default());
+    if paths.is_empty() {
+        return None;
+    }
+    let state = git(root, &["rev-parse", "--git-dir"]).map(|d| root.join(d.trim()).join("assay").join("mutation-proof"));
+    let proof = state.and_then(|p| std::fs::read_to_string(p).ok());
+    let tree = proof.as_deref().and_then(|t| t.lines().next()).map(|t| t.trim().to_string()).unwrap_or_default();
+    let mut args = vec!["diff", "--name-only", tree.as_str(), "HEAD", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    let changed = git(root, &args).map(|o| stack_plan::named_lines(&o));
+    stack_plan::mutation_refusal(proof.as_deref(), changed.as_deref())
+}
+
+/// The tests of the committed code, asked to assay, never guessed from a log (F26).
+fn proof_gap(root: &Path) -> Option<String> {
+    match command("assay").arg("proven").current_dir(root).stdin(Stdio::null()).stderr(Stdio::inherit()).output() {
+        Ok(o) => stack_plan::proof_refusal(o.status.code(), &String::from_utf8_lossy(&o.stdout)),
+        Err(e) => Some(format!("REFUSED: assay not on PATH ({e})")),
+    }
+}
+
+/// `publish` for a repository and a message already read (`release` calls it for each project it carries).
+fn publish_at(root: &Path, msg: &str) -> Result<(), String> {
+    let root = root.to_path_buf();
     let c = conf_at(&root)?;
     if !c.public {
         return Err("REFUSED: stack.conf declares this project private; only a public project is published".into());
     }
-    let file = args.first().ok_or("REFUSED: give the public commit message file (stack publish <file>)")?;
-    let msg = std::fs::read_to_string(file).map_err(|e| format!("REFUSED: {file} unreadable ({e})"))?;
     let cfg = |k: &str| git(&root, &["config", k]).filter(|s| !s.is_empty()).ok_or_else(|| format!("REFUSED: git config {k} is unset"));
     let (url, name, email) = (cfg("stack.publishUrl")?, cfg("stack.publishName")?, cfg("stack.publishEmail")?);
-    let token = std::env::var("STACK_PUBLISH_TOKEN").ok().filter(|t| !t.is_empty()).ok_or("REFUSED: STACK_PUBLISH_TOKEN is unset")?;
+    // Each repository has its own token: `stack.publishTokenVar` names the variable holding it, never the token.
+    let var = cfg("stack.publishTokenVar").unwrap_or_else(|_| "STACK_PUBLISH_TOKEN".into());
+    let token = stack_plan::token(&var, std::env::var(&var).ok())?;
     if !std::env::var_os("PERSONAL_DATA_GUARD_TERMS_FILE").is_some_and(|p| Path::new(&p).is_file()) {
         return Err("REFUSED: PERSONAL_DATA_GUARD_TERMS_FILE unset or unreadable (the private-word gate needs it)".into());
     }
-    if git(&root, &["status", "--porcelain"]).is_none_or(|s| !s.is_empty()) {
-        return Err("REFUSED: uncommitted changes: commit them first (the pre-commit hook judges them)".into());
-    }
-    let trailers = stack_plan::private_trailers(&msg);
+    stack_plan::all_committed(git(&root, &["status", "--porcelain"]).as_deref(), "uncommitted changes: commit them first (the pre-commit hook judges them)")?;
+    let trailers = stack_plan::private_trailers(msg);
     if !trailers.is_empty() {
         return Err(format!("REFUSED: message lines {trailers:?} name a co-author or a session: a public message carries neither"));
     }
@@ -474,7 +512,7 @@ fn publish(args: &[String]) -> Result<i32, String> {
     let scan = std::env::temp_dir().join(format!("stack-publish-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scan);
     std::fs::create_dir_all(&scan).map_err(|e| e.to_string())?;
-    std::fs::write(scan.join("message.txt"), &msg).map_err(|e| e.to_string())?;
+    std::fs::write(scan.join("message.txt"), msg).map_err(|e| e.to_string())?;
     let judged = git(&scan, &["init", "-q"]).and(git(&scan, &["add", "message.txt"])).ok_or("REFUSED: cannot prepare the message check".to_string()).and_then(|_| gates_pass(&scan, &c));
     let _ = std::fs::remove_dir_all(&scan);
     if !judged? {
@@ -484,28 +522,14 @@ fn publish(args: &[String]) -> Result<i32, String> {
         return Err("REFUSED: the tree fails the gates (read above)".into());
     }
     // A commit never waits for its mutation (2026-12-19): the publication refuses a tree its last proof did not cover.
-    let paths = stack_plan::mutate_paths(&std::fs::read_to_string(root.join("assay.conf")).unwrap_or_default());
-    if !paths.is_empty() {
-        let state = git(&root, &["rev-parse", "--git-dir"]).map(|d| root.join(d.trim()).join("assay").join("mutation-proof"));
-        let proof = state.and_then(|p| std::fs::read_to_string(p).ok());
-        let tree = proof.as_deref().and_then(|t| t.lines().next()).map(|t| t.trim().to_string()).unwrap_or_default();
-        let mut args = vec!["diff", "--name-only", tree.as_str(), "HEAD", "--"];
-        args.extend(paths.iter().map(String::as_str));
-        let changed = (!tree.is_empty()).then(|| git(&root, &args)).flatten().map(|o| o.lines().filter(|l| !l.trim().is_empty()).map(String::from).collect::<Vec<_>>());
-        if let Some(r) = stack_plan::mutation_refusal(proof.as_deref(), changed.as_deref()) {
-            return Err(r);
-        }
-    }
-    // The tests of the committed code, asked to assay, never guessed from a log (F26).
-    let asked = Command::new("assay").arg("proven").current_dir(&root).stdin(Stdio::null()).stderr(Stdio::inherit()).output().map_err(|e| format!("REFUSED: assay not on PATH ({e})"))?;
-    if let Some(r) = stack_plan::proof_refusal(asked.status.code(), &String::from_utf8_lossy(&asked.stdout)) {
+    if let Some(r) = mutation_gap(&root).or_else(|| proof_gap(&root)) {
         return Err(r);
     }
     // The public main's CI is READ before publishing on top of it (2026-12-17: admit's CI red for 4 publications,
     // seen by no one). Asked to GitHub through `gh` (the operator's read access); unreadable = refused, named.
     let slug = url.trim_end_matches(".git").trim_end_matches('/').rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
-    let runs = Command::new("gh")
-        .args(["run", "list", "-R", &slug, "-b", "main", "-L", "1", "--json", "conclusion,status,displayTitle"])
+    let runs = command("gh")
+        .args(["run", "list", "-R", &slug, "-b", "main", "-L", "1", "--json", "conclusion,status,displayTitle,databaseId"])
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
         .output()
@@ -513,8 +537,14 @@ fn publish(args: &[String]) -> Result<i32, String> {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
         .ok_or_else(|| format!("REFUSED: the CI of {slug} is unreadable (`gh run list` failed): a publication never lands on an unread CI"))?;
-    if let Some(r) = stack_plan::ci_refusal(&runs, &msg) {
-        return Err(r);
+    if let Some(r) = stack_plan::ci_refusal(&runs, msg) {
+        let id = stack_plan::run_id(&runs).unwrap_or_default();
+        let jobs = command("gh").args(["run", "view", &id, "-R", &slug, "--json", "jobs", "-q", stack_plan::RED_JOBS]).stdin(Stdio::null()).stderr(Stdio::inherit()).output();
+        let jobs = jobs.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        match stack_plan::never_taken(&jobs) {
+            Some(names) => say(&format!("the last public CI is not a red: no machine ever took {names} (0 step played)")),
+            None => return Err(r),
+        }
     }
     let header = stack_plan::basic_auth(&token);
     // A brand-new public repository has no main yet: the first publication is a root commit. Asked to the
@@ -534,7 +564,7 @@ fn publish(args: &[String]) -> Result<i32, String> {
     if let Some(p) = &parent {
         tree_args.extend(["-p", p.as_str()]);
     }
-    let mut child = Command::new("git").args(&tree_args).current_dir(&root)
+    let mut child = command("git").args(&tree_args).current_dir(&root)
         .envs([("GIT_AUTHOR_NAME", &name), ("GIT_AUTHOR_EMAIL", &email), ("GIT_COMMITTER_NAME", &name), ("GIT_COMMITTER_EMAIL", &email)])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     use std::io::Write;
@@ -549,7 +579,7 @@ fn publish(args: &[String]) -> Result<i32, String> {
         Some(p) => format!("published {commit} on top of {p}"),
         None => format!("published {commit} as the first commit of {url}"),
     });
-    Ok(0)
+    Ok(())
 }
 
 /// `stack bump <crate>`: moves a git-pinned dependency to the commit its remote PUBLISHES (`git ls-remote <url> HEAD`,
@@ -558,27 +588,53 @@ fn publish(args: &[String]) -> Result<i32, String> {
 /// WARNING: never edit `rev` or the lock by hand again (2026-12-20: forge published twice on an older admit).
 fn bump(args: &[String]) -> Result<i32, String> {
     let krate = args.first().ok_or("REFUSED: name the crate to move (stack bump <crate>)")?;
-    let root = repo_root()?;
-    let manifest = root_manifest(&root).ok_or("REFUSED: no Cargo.toml here")?;
-    let text = std::fs::read_to_string(&manifest).map_err(|e| format!("REFUSED: {} unreadable ({e})", manifest.display()))?;
-    let (_, url, old) = stack_plan::git_pin(&text, krate).ok_or_else(|| format!("REFUSED: {krate} is not pinned by `git` + `rev` in {}", manifest.display()))?;
-    let dir = manifest.parent().unwrap_or(&root);
+    bump_at(&repo_root()?, krate).map(|()| 0)
+}
+
+/// One git pin as it is now: its manifest text, its url, the commit pinned and the commit its url publishes.
+struct Pin {
+    text: String,
+    url: String,
+    pinned: String,
+    published: String,
+    lock: PathBuf,
+}
+
+impl Pin {
+    fn built(&self) -> bool {
+        std::fs::read_to_string(&self.lock).is_ok_and(|l| stack_plan::lock_builds(&l, &self.url, &self.published))
+    }
+
+    fn current(&self) -> bool {
+        stack_plan::bump_done(&self.pinned, &self.published, self.built())
+    }
+}
+
+fn pin_state(manifest: &Path, krate: &str) -> Result<Pin, String> {
+    let text = std::fs::read_to_string(manifest).map_err(|e| format!("REFUSED: {} unreadable ({e})", manifest.display()))?;
+    let (_, url, pinned) = stack_plan::git_pin(&text, krate).ok_or_else(|| format!("REFUSED: {krate} is not pinned by `git` + `rev` in {}", manifest.display()))?;
+    let dir = manifest.parent().unwrap_or(manifest);
     let remote = git(dir, &["ls-remote", &url, "HEAD"]).ok_or_else(|| format!("REFUSED: git ls-remote {url} failed"))?;
-    let new = stack_plan::published_head(&remote).ok_or_else(|| format!("REFUSED: {url} publishes no HEAD commit"))?;
-    let lock = dir.join("Cargo.lock");
-    let built = |rev: &str| std::fs::read_to_string(&lock).is_ok_and(|l| stack_plan::lock_builds(&l, &url, rev));
-    if stack_plan::bump_done(&old, &new, built(&new)) {
+    let published = stack_plan::published_head(&remote).ok_or_else(|| format!("REFUSED: {url} publishes no HEAD commit"))?;
+    Ok(Pin { text, url, pinned, published, lock: dir.join("Cargo.lock") })
+}
+
+fn bump_at(root: &Path, krate: &str) -> Result<(), String> {
+    let manifest = root_manifest(root).ok_or("REFUSED: no Cargo.toml here")?;
+    let pin = pin_state(&manifest, krate)?;
+    let (old, new) = (&pin.pinned, &pin.published);
+    if pin.current() {
         say(&format!("{krate} already pins and builds the published {new}"));
-        return Ok(0);
+        return Ok(());
     }
-    let moved = stack_plan::manifest_with_rev(&text, krate, &new).ok_or("REFUSED: the pin line could not be rewritten")?;
+    let moved = stack_plan::manifest_with_rev(&pin.text, krate, new).ok_or("REFUSED: the pin line could not be rewritten")?;
     std::fs::write(&manifest, moved).map_err(|e| format!("REFUSED: {} unwritable ({e})", manifest.display()))?;
-    let ok = Command::new("cargo").args(["update", "-q", "-p", krate]).current_dir(dir).stdin(Stdio::null()).status().is_ok_and(|s| s.success());
-    if stack_plan::bump_holds(ok, built(&new)) {
+    let ok = command("cargo").args(["update", "-q", "-p", krate]).current_dir(manifest.parent().unwrap_or(root)).stdin(Stdio::null()).status().is_ok_and(|s| s.success());
+    if stack_plan::bump_holds(ok, pin.built()) {
         say(&format!("{krate}: {old} -> {new} (published), Cargo.lock written by cargo"));
-        return Ok(0);
+        return Ok(());
     }
-    let _ = std::fs::write(&manifest, &text);
+    let _ = std::fs::write(&manifest, &pin.text);
     Err(format!("REFUSED: cargo did not resolve {krate} to {new} (manifest put back; the lock may need `cargo update -p {krate}`)"))
 }
 
@@ -590,8 +646,9 @@ fn main() {
         Some("hook") => hook(&args[1..]),
         Some("publish") => publish(&args[1..]),
         Some("bump") => bump(&args[1..]),
+        Some("release") => release::release(&args[1..]),
         Some("fleet") => fleet(&args[1..]),
-        _ => Err("usage: stack install --public|--private [--build-own <reason>] | stack check | stack hook <pre-commit|commit-msg file> | stack publish <message file> | stack bump <crate> | stack fleet [--hook] [--exceptions <file>] <folder>...".into()),
+        _ => Err("usage: stack install --public|--private [--build-own <reason>] | stack check | stack hook <pre-commit|commit-msg file> | stack publish <message file> | stack bump <crate> | stack release <message file> [--plan] [--for <project>=<message file>]... <folder>... | stack fleet [--hook] [--exceptions <file>] <folder>...".into()),
     };
     std::process::exit(match r {
         Ok(c) => c,

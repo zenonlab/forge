@@ -63,13 +63,17 @@ sleeps on it.
       starts it while the next clip renders, and that render holds « whatever fits »: sent through the door as it is, it
       would wait for the very job it belongs to. Close: its memory measured once with a real clip, then counted in the
       video job's own need (or declared as part of it), and the local AI's door test names it.
-- [ ] DETACHED RUNS (operator 18/12: « no friction left »): `forge --detach <cargo args>` starts the command as a job of
+- [x] (CLOSED 23/12, served by assay, never a second copy here: `assay start` plays the tests as a job that outlives its caller, `assay wait` blocks on its end and returns its code) DETACHED RUNS (operator 18/12: « no friction left »): `forge --detach <cargo args>` starts the command as a job of
       the machine (its own process group, output in the job's file, verdict written when it ends) and prints its id;
       `forge --wait <id>` blocks on the job's END (kernel, never a poll) and prints its verdict and the tail. Measured
       cause, 18/12: six `forge test` runs waited for memory behind a bench VM and were cut by their caller's 10 s
       limit, results lost, replayed by hand; a repository whose suite outlives the caller (admit, a remote dev server)
       could not be proven at all. Test: a detached run outlives its caller and `--wait` returns its exact code.
-- [ ] LINUX BUILDS ARE A FORGE FEATURE, never a per-repository copy: `forge --linux <cargo args>` runs cargo through
+- [x] A CI JOB NO MACHINE EVER TOOK IS NOT A RED (23/12: assay, three publications blocked by a Mac GitHub never
+      attributed, « not acquired by Runner », 0 step played): `stack publish` reads the failed jobs of a red run and lets
+      through, said by name, a run whose only unfinished jobs have no runner and no step. Test: such a run, then the same
+      with one step played (red).
+- [x] (DONE 23/12: `forge --linux <cargo args>`, `forge --linux --install <binary> <folder>`, CONTRACT F32) LINUX BUILDS ARE A FORGE FEATURE, never a per-repository copy: `forge --linux <cargo args>` runs cargo through
       the machine's `linux` runner with a target in memory, and `--install <binary> <folder>` installs a Linux build into a
       Linux folder through the same runner. Measured cause, 18/12: `forge-linux.conf` + `tools/build-linux.sh` exist in
       two repositories already (copies), and `--install … /usr/local/bin` answered « no folder » because the forge seen
@@ -80,7 +84,7 @@ door, compiled into it (no daemon, nothing to install apart), and the door is th
 Why: no page file means the commit limit is the RAM; the PC logged 7 « virtual memory exhausted » events on
 06/12 (RAM drive 5.2-8.6 GB, WSL 6.2-9.4 GB, an agent 3.4 GB) and froze twice: each tool watched alone, nobody
 added the maxima. Watching cannot prove anything (a build commits GBs between two looks); an addition can.
-- [ ] ONE COMMAND MOVES A PINNED DEPENDENCY THROUGH THE FLEET (20/12, paid: forge published twice on an older admit
+- [x] ONE COMMAND MOVES A PINNED DEPENDENCY THROUGH THE FLEET (20/12, paid: forge published twice on an older admit
       after a by-hand `rev` move; stale pins are now refused by `stack`, the by-hand chain is not gone): `stack release`
       publishes the dependency, writes its PUBLISHED commit into every dependent's manifest and lock (cargo itself,
       `cargo update -p <crate> --precise`), proves, publishes and installs each dependent, then checks every installed
@@ -111,15 +115,15 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       marker `%TEMP%\forge-need-ctxroute-policies_crowded`. Fix: count every compiler process of the machine (not
       only forge's own places) when judging « alone ». Test: a build measured beside a foreign `rustc` writes `crowded`.
 - [x] A build with NOTHING to do still asks the memory door for its whole measured need (07/12 20:34 and 20:50: arch-config bench programme step, `build --bin coquille` already up to date from the rust step, asked 3 043 MB next to the bench VM, waited, cut at 120 s twice). Ask the door only for what cargo will really build: first `cargo build --message-format=json` freshness (or `-Z unstable-options --build-plan` if stable later), a fresh unit set = run without a reservation. Test: an up-to-date build passes with the door full.
-- [ ] A build waits SILENTLY at the memory door while HOLDING its forge place (07/12 16:22: `forge --conf arch-config/forge.conf
+- [x] A build waits SILENTLY at the memory door while HOLDING its forge place (07/12 16:22: `forge --conf arch-config/forge.conf
       build` printed « 9 job(s), beside 0 build(s) », then `admit::run(wait: true)` in `forge_os::start` waited behind
       the bench VM (priority 0, 2 600 MB) for 8 min with NO child process, 4 833 MB reserved: the bench's programme step
       waited for room and was cut at 120 s, an assay build waited too; same symptom as arch-config a-faire « no output
       for 600 s »). PART DONE 07/12 (18 min seen again): the door is asked without waiting first; refused ⇒ said
       (forge_decide::door_refused), make-room run while the door still refuses (stops an idle bench VM), then the wait.
-      PART DONE 20/12 (F17): waiting at the door reserves 0 MB and every wait ends at wait-limit-s (exit 3). Left: the
-      place itself still counts as a running build (an UNMEASURED build waits for it to run alone), and the budget counts that wait; proven by a test where a
-      door holder makes a second forge build wait without blocking a third.
+      DONE 23/12 (F17): it reserves nothing, counts as no running build, and wakes who waited for it; its wait is off
+      the budget. Tests `a_build_that_waits_at_the_door_wakes_the_others_and_counts_for_nothing`,
+      `needs::an_unmeasured_build_never_waits_for_one_that_waits_at_the_door`.
 - [x] (DONE in admit: memory given back outside the ledger is read every 2 s, declared time, no system signals it; test `memory_held_outside_the_door_is_waited_for_and_only_the_impossible_refused`) The memory door wakes a waiter only when a HOLDER ends (07/12 15:40: `forge test` waiting for 2 685 + 512 MB
       while the door had 3 358 MB, the bench VM its only holder, idle for 10 min). Done = a waiter re-decides when
       memory comes back by other means (Windows memory resource notification, Linux PSI trigger, never a timer),
@@ -143,7 +147,7 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       `forge build -p nekora-contrat -p nekora-consignes` exit 0 in 25 s, need measured 472 MB. Declared, not
       built there: the whole service (its tests take 5.5 GB, skill /nekora) does not fit a 2 GB machine; its
       Linux build is proven by its CI on the dev server (`npm run ci`), not through forge.
-- [ ] The whole Nekora through forge on a Linux machine that holds it: forge, its machine file and the cargo
+- [x] (2026-12-23, build seen on the server, every service kept its process) The whole Nekora through forge on a Linux machine that holds it: forge, its machine file and the cargo
       wrapper installed on the dev server (one command), then `outils/serveur-dev.sh` through forge.
 - [x] A lone one-job build below the RAM reserve on Linux is left to the kernel (cut at PSI 60 % held 30 s;
       oom_score_adj 1000 aims the kernel's killer at the build): the 2 GB VM had thrown away 234 s at 217 MB.
@@ -171,7 +175,7 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       NO lease left (the lease unit had ended), then that build waited at the door 3 h (4 s of CPU) for the room
       its own refilled zone took; the bench pass behind it never ended. Done also when a zone refilled for a
       build is a lease again before that build asks the door.
-- [ ] PART DONE 20/12 (F17, door_wait: 0 MB reserved while it waits). A build waiting AT THE DOOR (admitted by the arbiter, refused by admit) kept its place and its whole
+- [x] A build waiting AT THE DOOR (admitted by the arbiter, refused by admit) kept its place and its whole
       reservation (`this build's place stays held`): 2026-12-19 an assay build needing 252 MB a job waited
       45 min behind a coquille build reserving 5,544 MB that never started cargo. A place held only waits for the
       door must not count as running for other builds that fit; test: a second small build starts while the
@@ -213,7 +217,7 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       a coquille crate through the same forge.conf, code 0. Found and fixed there: the user could not mount the
       build zone (fstab line at install now) nor remount it each call, and mold was missing from the OS list.
       CI warnings are refusals on every system (`-D warnings`: an unused_mut seen only on Linux).
-- [ ] Nekora's dev server (`outils/serveur-dev.sh`) still runs a bare cargo there: give it forge (one
+- [x] (2026-12-23) Nekora's dev server (`outils/serveur-dev.sh`) still runs a bare cargo there: give it forge (one
       `forge-machine.conf` + `cargo install --git`) and call `forge` instead. Nekora itself builds through
       native Linux forge (nekora-consignes, 5.2 s, 06/12).
 
@@ -256,7 +260,7 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       stay a fast debug build; Bevy's documented setup), `stack check` is red without it (typed exception with its
       reason, dead = red). Measured cause, 18/12: the coquille's render tests (Slint software renderer + text
       layout unoptimised) overran 9 s. Test: `stack check` on a manifest without the line names it.
-- [ ] `stack install` poses `* text=auto eol=lf`, not only `.githooks/* text eol=lf`, and `stack check` is red without
+- [x] `stack install` poses `* text=auto eol=lf`, not only `.githooks/* text eol=lf`, and `stack check` is red without
       it (12/12: every commit printed LF->CRLF warnings; fixed by hand in safe-growth, ctxroute-policies, odoo-mcp,
       still missing here in forge). Test: `stack check` on a repository without the line names it.
 - [x] forge public (operator's decision, 06/12): every gate, English commits, MIT; the hooks' install hint is
