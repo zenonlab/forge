@@ -89,6 +89,14 @@ pub(crate) fn admission(lock: &str, project: Option<&str>, reserve_mb: u64, dir:
     }
 }
 
+/// Says in the caller's wait report that this build runs with fewer jobs than this machine gives it when free (admit is
+/// the report's ONE writer): a bench that cuts it blames the machine, not the code (2026-12-20: 1 job of 7, cut, RED).
+pub(crate) fn say_short_grant(jobs: u32, project: &str) {
+    let Some((ram, _, _)) = forge_os::admit::machine_memory() else { return };
+    let cores = u32::try_from(forge_os::places()).unwrap_or(u32::MAX);
+    forge_os::admit::granted_cores(jobs, forge_decide::idle_jobs(ram, forge_os::ram_floor_mb(), forge_os::need_now(project), cores));
+}
+
 /// This build's hold on its own directory, for its whole life: at once when free, else a wait SAID, declared in the
 /// caller's wait report and bounded by the machine's one limit (THE TRINITY, rule 3), never a silent endless one.
 /// ⚠️ The caller watch MUST be armed before (`on_caller_end`): this is the first wait of a build.

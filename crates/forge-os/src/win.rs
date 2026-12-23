@@ -301,7 +301,7 @@ mod tests {
         const ROLE: &str = "FORGE_OS_TEST_BOUND";
         if let Ok(note) = std::env::var(ROLE) {
             super::kill_tree_with_me().expect("the job is refused");
-            let lasting = Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("ping");
+            let lasting = Command::new("waitfor").args(["/t", "30", &format!("forgebound{}", std::process::id())]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("waitfor");
             assert!(super::peak_process_mb().is_some(), "the job counts its processes");
             std::fs::write(note, lasting.id().to_string()).expect("note");
             std::process::exit(0);

@@ -371,6 +371,11 @@ pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority:
 }
 
 impl TreeGuard {
+    /// The cores the door gave this build (its jobs), or `None` when the door judges none on this system.
+    pub fn cores(&self) -> Option<u32> {
+        self.hold.as_ref().and_then(admit::Hold::cores)
+    }
+
     /// The memory ceiling the door gave the build (MB).
     pub fn ceiling_mb(&self) -> Option<u64> {
         self.hold.as_ref().map(admit::Hold::max_mb)
@@ -642,7 +647,7 @@ mod names {
             SetStdHandle(STD_ERROR, write);
             before
         };
-        let words: Vec<String> = ["cmd", "/d", "/c", "ping -n 5 127.0.0.1 >nul"].iter().map(|w| w.to_string()).collect();
+        let words: Vec<String> = ["cmd", "/d", "/c", &format!("waitfor /t 5 forgekeeper{} >nul 2>nul", std::process::id())].iter().map(|w| w.to_string()).collect();
         let pid = super::start_outliving(&words, "unused");
         unsafe {
             SetStdHandle(STD_ERROR, before);

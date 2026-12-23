@@ -107,6 +107,15 @@ pub fn admit(room_mb: u64, running: usize, need: Option<Need>, cores: u32) -> Ad
     }
 }
 
+/// The jobs this build would get with the whole machine free (`ram_mb` = all its RAM): what a grant is compared with in
+/// the caller's wait report. ⚠️ NEVER every core: a build whose memory never fits them all is not short, it is itself.
+pub fn idle_jobs(ram_mb: u64, reserve_mb: u64, need: Option<Need>, cores: u32) -> u32 {
+    match admit(room(ram_mb, reserve_mb, 0, 0), 0, need, cores) {
+        Admit::Start { jobs } => jobs,
+        Admit::Wait => 1,
+    }
+}
+
 /// What one job of a NEVER-measured project is assumed to cost (MB), until its first build measures it.
 /// ⚠️ Prudent on purpose: measured 06/12/2026, the coquille's first build on every core of a 2 GB machine
 /// stalled it (SSH unreachable) before the first watch turn. Too high only slows a first build; too low
@@ -376,6 +385,16 @@ pub fn measured_per_job(start_mb: u64, lowest_mb: u64, jobs: u32, alone: bool, k
 mod ceiling_tests {
     use super::*;
     use crate::wsl_scope;
+
+    /// Sabotages: compared with every core, with the memory left, the reserve forgotten.
+    #[test]
+    fn a_grant_is_compared_with_what_the_whole_machine_would_give() {
+        let need = |per_job_mb, whole_mb| Some(Need { per_job_mb, whole_mb, inside_mb: 0 });
+        assert_eq!(idle_jobs(32_000, 3_000, need(700, 5_000), 12), 12, "its whole peak fits: every core");
+        assert_eq!(idle_jobs(32_000, 4_000, need(4_000, 48_000), 12), 7, "its memory never fits twelve: not a shortage");
+        assert_eq!(idle_jobs(8_192, 1_024, None, 12), 7, "never measured: its assumed cost");
+        assert_eq!(idle_jobs(2_000, 3_000, need(700, 5_000), 12), 1, "a machine smaller than its reserve still builds");
+    }
 
     #[test]
     fn a_build_never_starts_again_at_the_ceiling_it_just_failed_at() {

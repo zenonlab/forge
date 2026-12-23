@@ -245,3 +245,7 @@ changing its clause in the same commit.
   chosen) started with that source already there: cargo then said it enters no binary (a test file, a lock line). The
   newest source that build saw is kept as `<project>.release`. Tests: `a_source_cargo_already_judged_never_blocks_an_install`,
   `only_a_whole_release_build_vouches_for_every_binary`, `needs::an_install_trusts_a_whole_release_build_that_had_nothing_to_rebuild`.
+- F25. A build started with fewer jobs than this machine gives it when free says it in its caller's wait report
+  (`ADMIT_WAIT_REPORT`, line `cores <granted> <asked>`, written by admit alone, once the build has STARTED: a wait at the door may change its jobs): a bench that cuts it at a limit names
+  the machine's load, never the code. `asked` = `idle_jobs` (all RAM less the door's floor), never every core: a build
+  too big for twelve jobs is not short. Test: `forge-decide::a_grant_is_compared_with_what_the_whole_machine_would_give`.

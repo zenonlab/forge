@@ -15,7 +15,7 @@ mod evict;
 mod install;
 mod project;
 
-use arbiter::{Admitted, admission, door_wait, hold_directory};
+use arbiter::{Admitted, admission, door_wait, hold_directory, say_short_grant};
 use evict::{evict_idle, evict_until_clear, floors, idle, make_room, make_room_while};
 use forge_config::Settings;
 use forge_decide::{CUT, Floors, Idle, OVER_BUDGET, OVER_CEILING, REFUSED, STAMP, CACHE_MARK};
@@ -316,6 +316,8 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 return forge_decide::door_exit(&e, forge_os::GAVE_UP);
             }
         };
+        // ⚠️ Once STARTED, never before: the door may make this build wait, then give it more or fewer jobs.
+        say_short_grant(guard.cores().unwrap_or(adm.jobs), &need_of);
         // The KERNEL says when cargo ends (a waiting thread), never a polling loop: the main thread only wakes
         // once a second to judge the floors, the pressure and the budget (the only legitimate timer: running
         // vs stuck cannot be decided).

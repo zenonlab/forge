@@ -482,6 +482,8 @@ fn a_build_with_no_room_waits_at_the_door_and_starts_when_the_room_comes_back() 
     assert!(said(&o).contains("not admitted yet"), "{}", said(&o));
     let r = std::fs::read_to_string(&report).unwrap();
     assert!(r.starts_with("wait ") && r.contains("\ndone "), "{r:?}");
+    // The jobs are said once the door gave them, never before the wait that may change them (F25).
+    assert!(r.find("cores ").is_none_or(|c| Some(c) > r.find("\ndone ")), "{r:?}");
     let _ = std::fs::remove_file(forge_os::need_file(project(&lock)));
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -683,7 +685,9 @@ fn hold_lock_holds_until_stdin_closes_and_believes_a_claim_only_while_held() {
 /// A runner that prints at once, then lives far longer than any bound here (no build, no network).
 fn long_runner(d: &Path) -> (String, String) {
     if cfg!(windows) {
-        ("runner ping -n 60".into(), "127.0.0.1".into())
+        let script = d.join("lasts.cmd");
+        std::fs::write(&script, format!("@echo started\r\n@waitfor /t 60 forgerunner{} >nul 2>nul\r\n", std::process::id())).unwrap();
+        ("runner cmd /d /c".into(), script.display().to_string())
     } else {
         std::fs::write(d.join("started"), "started\n").unwrap();
         ("runner tail -n +1 -f".into(), d.join("started").display().to_string())
