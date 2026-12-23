@@ -121,6 +121,7 @@ fn install(args: &[String]) -> Result<i32, String> {
     let build = stack_plan::install_build(args)?;
     let root = repo_root()?;
     let name = stack_plan::project_name(&root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let named = stack_plan::names_the_publisher(public, git(&root, &["config", "stack.publishUrl"]).as_deref());
     let mut done = Vec::new();
     if stack_plan::writes_forge_conf(&build, root.join("forge.conf").exists()) {
         let w = workdir(&root).ok_or_else(|| format!("REFUSED: no Cargo.toml in {} nor in a sub-folder: not a Rust project", root.display()))?;
@@ -136,7 +137,7 @@ fn install(args: &[String]) -> Result<i32, String> {
                 }
             }
         }
-        write_new(&root.join("stack.conf"), &stack_plan::initial_conf(public, &dirty, &build), &mut done)?;
+        write_new(&root.join("stack.conf"), &stack_plan::initial_conf(public, &dirty, &build, named), &mut done)?;
     }
     // The bench (assay C29): written by assay from its ONE template, never copied from a sibling project.
     if !root.join("assay.conf").exists() {
@@ -158,7 +159,7 @@ fn install(args: &[String]) -> Result<i32, String> {
     for hook in ["pre-commit", "commit-msg"] {
         let p = hooks.join(hook);
         let existing = std::fs::read_to_string(&p).ok();
-        if let Some(t) = stack_plan::hook_with_line(existing.as_deref(), hook) {
+        if let Some(t) = stack_plan::hook_with_line(existing.as_deref(), hook, named) {
             write_new(&p, &t, &mut done)?;
         }
     }
@@ -262,7 +263,7 @@ fn missing_at(root: &Path) -> (Vec<String>, Vec<String>) {
         Some(d) => {
             for hook in ["pre-commit", "commit-msg"] {
                 let t = std::fs::read_to_string(d.join(hook)).ok();
-                if stack_plan::hook_with_line(t.as_deref(), hook).is_some() {
+                if stack_plan::lacks_hook_line(t.as_deref(), hook) {
                     missing.push(format!("{} lacks the stack line", d.join(hook).display()));
                 }
             }

@@ -157,12 +157,13 @@ pub fn play_role() {
             }
         }
     }
-    // `cores:<file>`: a job that matters more (rank 2) holds EVERY usable core until `<file>.end` exists.
+    // `cores:<file>`: a job that matters more (rank 2) holds EVERY usable core until `<file>.end` exists;
+    // `cores-but-one:<file>`: every core but one.
     if let Ok(r) = std::env::var(ROLE)
-        && let Some(mark) = r.strip_prefix("cores:")
+        && let Some((left, mark)) = r.strip_prefix("cores:").map(|m| (0, m)).or(r.strip_prefix("cores-but-one:").map(|m| (1, m)))
     {
         use forge_os::admit;
-        let all = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+        let all = std::thread::available_parallelism().map_or(1, |n| n.get() as u32) - left;
         let req = admit::Request { name: "held cores", max_mb: 64, priority: 2, cores: Some((all, all)), ..Default::default() };
         let me = std::env::current_exe().unwrap();
         match admit::run(&req, &me, |c| {

@@ -22,6 +22,8 @@ unsafe extern "system" {
     fn CreateMutexW(attributes: *mut c_void, initial_owner: i32, name: *const u16) -> *mut c_void;
     fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
     fn ReleaseMutex(handle: *mut c_void) -> i32;
+    fn CreateSemaphoreW(attributes: *mut c_void, initial: i32, maximum: i32, name: *const u16) -> *mut c_void;
+    fn ReleaseSemaphore(handle: *mut c_void, count: i32, previous: *mut i32) -> i32;
     fn CloseHandle(handle: *mut c_void) -> i32;
     fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
     fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
@@ -176,6 +178,54 @@ pub fn try_mutex(name: &str) -> Result<Option<Handle>, String> {
 }
 
 const INFINITE: u32 = u32::MAX;
+const ERROR_ALREADY_EXISTS: u32 = 183;
+
+/// The jobserver of one build (`tokens.rs`): a named semaphore, one count a token. A handle is a number here: raw
+/// pointers are not Send, and the kernel lets any thread use it.
+pub struct Reserve(usize);
+
+impl Reserve {
+    pub fn new(_temp: &Path) -> Result<(Reserve, String), String> {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        loop {
+            let name = format!("forge-jobs-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            let n = wide(std::ffi::OsStr::new(&name));
+            // SAFETY: `n` is a NUL-terminated UTF-16 string alive for the call; the last error is read at once.
+            let (h, taken) = unsafe {
+                let h = CreateSemaphoreW(std::ptr::null_mut(), 0, i32::MAX, n.as_ptr());
+                (h, GetLastError() == ERROR_ALREADY_EXISTS)
+            };
+            if h.is_null() {
+                return Err(format!("no semaphore ({})", std::io::Error::last_os_error()));
+            }
+            let own = Reserve(h as usize);
+            // Another build's (its number reused while a child still holds it): never shared.
+            if !taken {
+                return Ok((own, name));
+            }
+        }
+    }
+
+    pub fn put(&self, tokens: u32) -> bool {
+        // SAFETY: our own open handle; the previous count is not asked.
+        unsafe { ReleaseSemaphore(self.0 as *mut c_void, i32::try_from(tokens).unwrap_or(i32::MAX), std::ptr::null_mut()) != 0 }
+    }
+
+    pub fn take(&self) -> bool {
+        // SAFETY: our own open handle, kept open by the caller for the whole wait.
+        unsafe { WaitForSingleObject(self.0 as *mut c_void, INFINITE) == WAIT_OBJECT_0 }
+    }
+
+    /// Nothing to do here: the name goes with the last handle, and it is never used twice.
+    pub fn unname(&self) {}
+}
+
+impl Drop for Reserve {
+    fn drop(&mut self) {
+        // SAFETY: the handle CreateSemaphoreW gave us, closed once.
+        unsafe { CloseHandle(self.0 as *mut c_void) };
+    }
+}
 
 pub fn wait_mutex(name: &str) -> Result<Handle, String> {
     let n = wide(std::ffi::OsStr::new(name));

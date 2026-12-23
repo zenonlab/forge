@@ -10,7 +10,7 @@
 
 mod hooks;
 mod publish;
-pub use hooks::{hook_line, hook_with_line, hooks_not_executable, URL};
+pub use hooks::{hook_line, hook_with_line, hooks_not_executable, lacks_hook_line, names_the_publisher, URL};
 pub use publish::{basic_auth, ci_refusal, mutate_paths, mutation_refusal, private_trailers, proof_refusal};
 
 /// Every key of `stack.conf`, closed list, every key required.
@@ -407,7 +407,7 @@ pub fn project_name(folder: &str) -> String {
 
 /// `stack.conf` written by `stack install`. A private project skips the gates that are NOT clean today, with
 /// their measured count as the reason, for its owner to clean up; every other gate applies (`all`).
-pub fn initial_conf(public: bool, dirty: &[(&str, usize)], build: &Build) -> String {
+pub fn initial_conf(public: bool, dirty: &[(&str, usize)], build: &Build, named: bool) -> String {
     let (gates, reason) = if public || dirty.is_empty() {
         ("all".to_string(), String::new())
     } else {
@@ -420,8 +420,9 @@ pub fn initial_conf(public: bool, dirty: &[(&str, usize)], build: &Build) -> Str
         Build::Forge => "forge".to_string(),
         Build::Own(r) => format!("own # {r}"),
     };
+    let from = if named { format!(" ({URL})") } else { String::new() };
     format!(
-        "# Read by `stack` (https://github.com/zenonlab/forge): what this project carries. `stack check` says what is missing.\nvisibility {}\ngates {gates}{reason}\ncommit-language {}\nbuild {build}\n",
+        "# Read by `stack`{from}: what this project carries. `stack check` says what is missing.\nvisibility {}\ngates {gates}{reason}\ncommit-language {}\nbuild {build}\n",
         if public { "public" } else { "private" },
         if public { "english" } else { "any" }
     )
@@ -625,10 +626,10 @@ mod tests {
         assert_eq!(attributes_missing(Some("*.md text eol=lf")), vec![".githooks/* text eol=lf", "*.rs text eol=lf", "*.toml text eol=lf"]);
         assert_eq!(project_name("ctxroute-rs"), "ctxroute-rs");
         assert_eq!(project_name("Mon Projet"), "mon-projet");
-        let c = initial_conf(false, &[("english", 3)], &Build::Forge);
+        let c = initial_conf(false, &[("english", 3)], &Build::Forge, true);
         assert_eq!(parse(&c, &known()).unwrap().skipped, vec!["english".to_string()], "{c}");
-        assert!(parse(&initial_conf(true, &[], &Build::Own("x".into())), &known()).is_ok());
-        assert!(parse(&initial_conf(false, &[], &Build::Forge), &known()).unwrap().skipped.is_empty());
+        assert!(parse(&initial_conf(true, &[], &Build::Own("x".into()), true), &known()).is_ok());
+        assert!(parse(&initial_conf(false, &[], &Build::Forge, true), &known()).unwrap().skipped.is_empty());
     }
 
     /// Libraries optimised in development (2026-12-18): read, declared, refused, and added without losing a line.

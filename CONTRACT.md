@@ -264,3 +264,20 @@ changing its clause in the same commit.
   (tools/cargo-lock-test.sh, check 5). Known limits: a bare `rustc`, and a project whose own cargo config names another wrapper.
   Tests: `cargo_door::a_cargo_outside_forge_is_refused_and_the_same_build_by_forge_passes`,
   `installing_the_door_sets_it_and_the_status_says_it`, `a_door_taken_out_of_the_config_is_said`.
+- F28. A running build gets the cores the others leave (2026-12-23; its jobs were fixed at its start: one started beside a
+  VM kept 1 job on twelve idle cores after the VM ended). What the door gave stays guaranteed; its share of what no door
+  job holds is LENT on top (`forge_decide::jobs_with_loan`), read at each ledger change (kernel) and each watch turn.
+  forge holds cargo's jobserver (`forge_os::Tokens`: a named semaphore on Windows, a fifo on Unix, `CARGO_MAKEFLAGS`).
+  Never more jobs than the ceiling ALREADY given holds at the measured need: no memory is asked for a loan. Nothing lent
+  when unmeasured, under memory pressure, or once this run failed at its ceiling. Taken back as cargo returns its tokens,
+  and cargo keeps one while it has work ready: a loan ends late, no compiler is ever stopped for it, the kernel's weight
+  by rank serves the more important job meanwhile. Not served: a WSL runner started from Windows (the semaphore does not
+  cross). Tests: `idle_cores_are_lent_and_what_the_door_gave_is_never_taken_back`,
+  `a_loan_never_passes_the_memory_the_door_gave`, `jobs_are_added_at_once_and_taken_back_as_cargo_returns_them`,
+  `lend::a_running_build_gets_the_cores_a_finished_job_leaves` (the real cargo).
+- F29. The stack's hook line runs, and says nothing it should not (2026-12-23). A line that starts with `exec` replaces the
+  shell: the stack's line goes above it, and one left below counts as missing. A public repository without
+  `stack.publishUrl` (pushed straight by its owner) gets a line and a `stack.conf` without the stack's own address, and a
+  contributor without `stack` still commits there; everywhere else no `stack` on PATH is a refusal. `stack check` takes
+  either form. Tests: `the_stack_line_never_sits_below_an_exec`,
+  `a_public_repository_pushed_by_its_owner_never_names_the_publisher`.

@@ -13,6 +13,7 @@
 mod arbiter;
 mod evict;
 mod install;
+mod lend;
 mod project;
 
 use arbiter::{Admitted, admission, door_wait, hold_directory, say_short_grant};
@@ -228,6 +229,8 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             down.push((forge_os::WSL_SCOPE_VAR, unit.clone()));
         }
         env.extend(forge_os::hand_down(&down));
+        let mut lending = lend::Lending::new(&temp, wsl.is_some());
+        env.extend(lending.env());
         if !adm.alone || adm.jobs < u32::try_from(forge_os::places()).unwrap_or(u32::MAX) {
             say(&format!("{} job(s), beside {} build(s)", adm.jobs, forge_os::running(&s.lock, Some(adm.place.index)).len()));
         }
@@ -323,7 +326,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             }
         };
         // ⚠️ Once STARTED, never before: the door may make this build wait, then give it more or fewer jobs.
-        say_short_grant(guard.cores().unwrap_or(adm.jobs), &need_of);
+        let granted = guard.cores().unwrap_or(adm.jobs);
+        say_short_grant(granted, &need_of);
+        lending.started(granted);
         // The KERNEL says when cargo ends (a waiting thread), never a polling loop: the main thread only wakes
         // once a second to judge the floors, the pressure and the budget (the only legitimate timer: running
         // vs stuck cannot be decided).
@@ -347,6 +352,8 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         let mut high_since: Option<Instant> = None;
         let mut kernel_told = false;
         let mut hit = false;
+        // What the last watch turn saw: the builds beside this one, and memory too short to lend cores.
+        let (mut beside, mut tight) = (usize::from(crowded), forge_decide::too_tight_at_start(last_hit));
         let end = |guard: &mut forge_os::TreeGuard, m: &str| {
             guard.stop();
             let until = Instant::now() + Duration::from_secs(5);
@@ -361,7 +368,11 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 Ok(Some(c)) => break Ok(c),
                 // Woken by the ledger: only an ask to give way is judged before the turn is due (the floors stay
                 // judged once a second, whatever the ledger does).
-                Ok(None) if last_turn.elapsed() < WATCH_EVERY && guard.asked_to_yield().is_none() => continue,
+                Ok(None) if forge_decide::only_the_cores_moved(last_turn.elapsed(), WATCH_EVERY, guard.asked_to_yield().as_deref()) => {
+                    // A job came or left: the cores it takes or leaves are read at once.
+                    lending.judge(beside, &need_of, guard.ceiling_mb(), tight);
+                    continue;
+                }
                 Ok(None) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Ok(1),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -387,6 +398,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 forge_decide::Yield::Keep => None,
             };
             let psi = forge_os::memory_pressure();
+            beside = others.len();
+            tight = forge_decide::too_tight_to_lend(last_hit, hit, forge_decide::pressure(forge_os::memory_left(r), forge_os::ram_floor_mb(), psi));
+            lending.judge(beside, &need_of, guard.ceiling_mb(), tight);
             // Since when the kernel's stall has stayed at the OS killer's level (forge_decide::CUT_FULL_PCT).
             high_since = if psi.is_some_and(|p| p >= forge_decide::CUT_FULL_PCT) { high_since.or(Some(Instant::now())) } else { None };
             let mut gave_way = None;
@@ -462,7 +476,8 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             // The runner's own word counts too (`ceiling-exit`): a WSL build is killed in its scope, out of sight.
             Ok(code) if code != 0 && (hit || s.ceiling_exit == Some(code)) => {
                 let at = guard.ceiling_mb().unwrap_or(adm.ceiling.1);
-                last_hit = Some((at, adm.jobs));
+                let jobs = lending.most();
+                last_hit = Some((at, jobs));
                 // What its RAM disk took when it was stopped (the runner reports it on its ceiling-exit too): that
                 // part grows the disk, never the jobs (forge_decide::grown_need).
                 let disk_at_hit = std::fs::read_to_string(&report).ok().and_then(|t| forge_decide::parse_report(&t).ok()).and_then(|r| r.ram_disk_mb);
@@ -472,7 +487,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 if need_of == idle_need {
                     // It had something to do after all (or its tests took more): the full need, all its jobs. That
                     // need itself did not fail: never grown here.
-                    if let Some(n) = forge_decide::idle_after_hit(forge_os::read_need(&idle_need), at, adm.jobs, disk_at_hit) {
+                    if let Some(n) = forge_decide::idle_after_hit(forge_os::read_need(&idle_need), at, jobs, disk_at_hit) {
                         forge_os::write_need(&idle_need, n);
                     }
                     need_of = s.name.clone();
@@ -481,7 +496,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                     journal(s, &m);
                     Err(u32::MAX)
                 } else {
-                    let grown = forge_decide::grown_need(forge_os::read_need(&s.name), at, adm.jobs, disk_at_hit);
+                    let grown = forge_decide::grown_need(forge_os::read_need(&s.name), at, jobs, disk_at_hit);
                     forge_os::write_need(&s.name, grown);
                     forge_os::write_disk_wrote(&s.name, None);
                     let m = format!("OVER ITS MEMORY CEILING: cargo failed at the {at} MB the door gave it; its need is now {} MB, it starts again", grown.whole_mb);
@@ -508,7 +523,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                     }),
                     Err(_) => forge_decide::Report::default(),
                 };
-                let measured = forge_decide::measured_from(took, adm.jobs, forge_os::peak_process_mb(), whole, reported);
+                let measured = forge_decide::measured_from(took, lending.most(), forge_os::peak_process_mb(), whole, reported);
                 // What it recompiled decides WHICH need it measured: nothing ⇒ the idle one (forge_decide::nothing_to_rebuild),
                 // never the full one; unknown (a runner that does not say) ⇒ the full one, as before.
                 let units = forge_os::rebuilt_units(&target, build_began);
@@ -691,7 +706,7 @@ mod tests {
     use super::BUILDING;
 
     /// Every source of this binary: a guard that reads one file is blind to what moves to another.
-    const SOURCES: [(&str, &str); 5] = [("main.rs", include_str!("main.rs")), ("arbiter.rs", include_str!("arbiter.rs")), ("evict.rs", include_str!("evict.rs")), ("install.rs", include_str!("install.rs")), ("project.rs", include_str!("project.rs"))];
+    const SOURCES: [(&str, &str); 6] = [("lend.rs", include_str!("lend.rs")), ("main.rs", include_str!("main.rs")), ("arbiter.rs", include_str!("arbiter.rs")), ("evict.rs", include_str!("evict.rs")), ("install.rs", include_str!("install.rs")), ("project.rs", include_str!("project.rs"))];
 
     /// A caller that ends while forge waits for its place ends forge (`caller_ended`): that holds only if
     /// nothing counts as building before `forge_os::start`. Sabotage (seen blind by assay, 2026-12-11): `true`.

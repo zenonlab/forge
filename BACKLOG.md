@@ -101,11 +101,11 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
 - [ ] Plugged next, each with a guard red on a heavy launch outside the door: the coquille's bench VM, the
       local AI's renders and servers (Nekora), the Node frameworks' heavy steps.
 - [ ] forge-os keeps its own job-object FFI (forge's kill-on-close job): move it into admit (one FFI).
-- [ ] WSL's `/usr/local/bin/stack` (Linux build) predates the first-publication fix (7920212): rebuild it
+- [x] (DONE 23/12: rebuilt from this tree and installed) WSL's `/usr/local/bin/stack` (Linux build) predates the first-publication fix (7920212): rebuild it
       in WSL (publication runs from Windows, so nothing uses the gap today).
 
 ## 0. Arbiter, still open (06/12)
-- [ ] A crowd forge does NOT see still becomes a need (12/12: ctxroute-policies, 1 job, asked 16 968 MB and was
+- [x] (CLOSED BY CONSTRUCTION 23/12: a cargo started outside forge is refused by cargo itself, on Windows and in WSL, so every rustc of the machine belongs to a build forge counts; a build measured in a crowd stays provisional) A crowd forge does NOT see still becomes a need (12/12: ctxroute-policies, 1 job, asked 16 968 MB and was
       refused, with no `crowded` marker: `next_need` judged the build alone). Probable cause, not measured: the build
       ran beside an assay mutation bench whose builds forge did not count as neighbours. Remedy used by hand: the
       marker `%TEMP%\forge-need-ctxroute-policies_crowded`. Fix: count every compiler process of the machine (not
@@ -120,7 +120,7 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       PART DONE 20/12 (F17): waiting at the door reserves 0 MB and every wait ends at wait-limit-s (exit 3). Left: the
       place itself still counts as a running build (an UNMEASURED build waits for it to run alone), and the budget counts that wait; proven by a test where a
       door holder makes a second forge build wait without blocking a third.
-- [ ] The memory door wakes a waiter only when a HOLDER ends (07/12 15:40: `forge test` waiting for 2 685 + 512 MB
+- [x] (DONE in admit: memory given back outside the ledger is read every 2 s, declared time, no system signals it; test `memory_held_outside_the_door_is_waited_for_and_only_the_impossible_refused`) The memory door wakes a waiter only when a HOLDER ends (07/12 15:40: `forge test` waiting for 2 685 + 512 MB
       while the door had 3 358 MB, the bench VM its only holder, idle for 10 min). Done = a waiter re-decides when
       memory comes back by other means (Windows memory resource notification, Linux PSI trigger, never a timer),
       proven by a test where memory freed outside the ledger wakes it.
@@ -154,12 +154,15 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       Measured 06/12 evening with zram (zstd, 3.7x on the build zone, disk swap off): desktop on, the kernel
       killed the build alone at the Slint UI crate (one rustc 700 MB, oom_score_adj 1000, desktop untouched);
       desktop off, killed again at a 2.4 GB zone (zram full). 2 GB cannot build the coquille without a disk.
-- [ ] Watch faster than once a second on Linux: a PSI trigger (kernel Documentation/accounting/psi.rst,
-      poll() on /proc/pressure/memory wakes on a stall threshold) instead of the 1 s turn.
-- [ ] A build that gave way is admitted again at once, often while the eater still holds the memory: it
-      restarts on 1 job and keeps 1 job when the memory comes back. Raise its jobs again when room returns.
-- [ ] The jobs one build gets are fixed for its run: a build that started alone keeps every core when
-      others arrive (they get the rest). Measured fair enough on the PC; prove on a small machine.
+- [x] Watch faster than once a second on Linux: CLOSED, nothing to gain. The kernel refreshes the average forge
+      judges (`full avg10`) every 2 s only (kernel/sched/psi.c, `PSI_FREQ`), so the 1 s turn already sees each
+      value; a trigger would wake forge on a number that has not moved. admit's sentinel holds the PSI trigger.
+- [x] Cores lent to a running build (CONTRACT F28): one that came back with 1 job, or started beside a VM, gets the
+      cores the others leave, within the memory it already has.
+- [ ] The same through a WSL runner started from Windows (the coquille): forge would write the job count for the
+      runner to hold a fifo in the distro.
+- [ ] A loan stops at the ceiling the door gave: a build that gave way and came back small may stay short of memory for
+      it. Needs the door to raise a running job's kernel limit (admit).
 - [ ] A project names the door jobs its build NEEDS (`needs` key, passed as admit's `Request::needs`), so a build
       waiting for room never releases its own lease (2026-12-18: arch-config's build zone, a lease since that day,
       3,964 MB released for the very build that then refilled it). The pinned admit already has `needs` (read in

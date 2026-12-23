@@ -3,10 +3,12 @@
 #![forbid(unsafe_code)]
 
 mod cargo_door;
+mod lend;
 mod needs;
 mod park;
 mod waste;
 pub use cargo_door::*;
+pub use lend::*;
 pub use needs::*;
 pub use park::*;
 pub use waste::*;

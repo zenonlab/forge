@@ -19,6 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod ended;
 mod needs;
 mod places;
+mod tokens;
 mod trees;
 #[cfg(unix)]
 mod unix;
@@ -28,6 +29,7 @@ mod win;
 pub use ended::{ended, run};
 pub use needs::*;
 pub use places::*;
+pub use tokens::{JOBSERVER_VAR, Tokens};
 pub use trees::*;
 pub use forge_decide::Reading;
 
@@ -267,6 +269,14 @@ pub fn door_fits(mb: u64) -> bool {
 pub fn door_holds(needs: &[String]) -> bool {
     let held = admit::settings().ok().map(|s| admit::holders(&s).into_iter().map(|h| h.name).collect::<Vec<_>>());
     forge_decide::all_held(needs, held.as_deref())
+}
+
+/// (cores the door may give on this machine, cores its running jobs hold): a job that declared none holds none, as at
+/// the door. `None` = its settings are unreadable (the door then refuses by name).
+pub fn cores_held() -> Option<(u32, u32)> {
+    let reserve = admit::settings().ok()?.reserve_cores;
+    let held = admit::running().iter().map(|r| r.cores.unwrap_or(0)).fold(0u32, u32::saturating_add);
+    Some((admit::decide::cores::usable_cores(u32::try_from(places()).unwrap_or(u32::MAX), reserve), held))
 }
 
 /// What the memory door promised to jobs that are NOT builds (a bench VM, local AI) and they may still take (MB).
