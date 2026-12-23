@@ -54,7 +54,7 @@ fn a_running_build_gets_the_cores_a_finished_job_leaves() {
         .spawn()
         .unwrap();
     until("the holder started", || mark.exists());
-    let build = bare(&d).arg("build").env("LEND_DIR", &d).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let build = bare(&d).arg("build").env("LEND_DIR", &*d).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     let started = || ["a", "b"].iter().filter(|c| d.join(format!("started-{c}")).exists()).count();
     until("a first crate", || started() == 1);
     // DECLARED time: nothing signals « it did not happen ».
@@ -67,5 +67,4 @@ fn a_running_build_gets_the_cores_a_finished_job_leaves() {
     let o = build.wait_with_output().unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     assert!(said(&o).contains("idle cores lent: up to"), "{}", said(&o));
-    let _ = std::fs::remove_dir_all(&d);
 }

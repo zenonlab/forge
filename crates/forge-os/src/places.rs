@@ -25,7 +25,7 @@ pub fn places() -> usize {
 
 /// A small machine-wide file, shared by EVERY user: `/tmp` on Unix, the user's temp folder on Windows (the
 /// mutexes are per session there too, `Local\`). Space: one file per place and one per project, a few bytes.
-pub(crate) fn shared_file(stem: &str) -> PathBuf {
+pub fn shared_file(stem: &str) -> PathBuf {
     let safe = file_stem(stem);
     #[cfg(unix)]
     let dir = PathBuf::from("/tmp");
@@ -36,6 +36,13 @@ pub(crate) fn shared_file(stem: &str) -> PathBuf {
 
 fn place_note(lock: &str, i: usize) -> PathBuf {
     shared_file(&format!("{}.note", place_name(lock, i)))
+}
+
+/// Removes the place notes of the arbiter `lock`: for an arbiter that is over (a test's own), never the machine's.
+pub fn forget_notes(lock: &str) {
+    for i in 0..places() {
+        let _ = std::fs::remove_file(place_note(lock, i));
+    }
 }
 
 /// Writes a shared file another user may have created. ⚠️ Unix: an EXISTING file is opened WITHOUT O_CREAT
@@ -229,11 +236,31 @@ mod tests {
         vec![super::Running { index: i, reserved_mb: 0, start_ram_mb: 0, started: 0, jobs: 1 }]
     }
 
+    /// A test's own arbiter: its notes go with it (2026-12-07: they piled up in the shared temp folder, run after run).
+    struct Notes(String);
+    impl Drop for Notes {
+        fn drop(&mut self) {
+            super::forget_notes(&self.0);
+        }
+    }
+
+    #[test]
+    fn an_arbiter_that_is_over_leaves_no_note() {
+        let lock = format!("forge-test-notes-{}", std::process::id());
+        let place = super::take_place(&lock, 0, 0, 1).unwrap().expect("a free place");
+        let note = super::place_note(&lock, place.index);
+        assert!(note.exists(), "a held place has its note");
+        drop(place);
+        super::forget_notes(&lock);
+        assert!(!note.exists(), "{}", note.display());
+    }
+
     /// THE TRINITY, rule 3: a wait for a place ends at its limit while the place stays held, and at once when the
     /// place is free. Sabotage seen red: `recv()` without the limit (the test then never ends: its runner cuts it).
     #[test]
     fn a_wait_for_a_place_ends_at_its_limit() {
         let lock = format!("forge-test-bounded-{}", std::process::id());
+        let _notes = Notes(lock.clone());
         let held = super::take_place(&lock, 0, 0, 1).unwrap().expect("a free place");
         let mut watch = super::PlaceWatch::new(&lock);
         let (run, began) = (at(held.index), Instant::now());
@@ -254,6 +281,7 @@ mod tests {
             return;
         }
         let lock = format!("forge-test-any-{}", std::process::id());
+        let _notes = Notes(lock.clone());
         let oldest = super::take_place(&lock, 0, 0, 1).unwrap().expect("a first place");
         let ((taken, index), (end, ended)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
         let name = lock.clone();
@@ -279,6 +307,7 @@ mod tests {
     #[test]
     fn a_build_that_waits_at_the_door_wakes_the_others_and_counts_for_nothing() {
         let lock = format!("forge-test-waits-{}", std::process::id());
+        let _notes = Notes(lock.clone());
         let ((tell, told), (go, orders)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
         let name = lock.clone();
         let other = std::thread::spawn(move || {

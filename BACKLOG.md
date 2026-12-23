@@ -127,8 +127,8 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       while the door had 3 358 MB, the bench VM its only holder, idle for 10 min). Done = a waiter re-decides when
       memory comes back by other means (Windows memory resource notification, Linux PSI trigger, never a timer),
       proven by a test where memory freed outside the ledger wakes it.
-- [ ] The door tests leave their slot notes and need files in the temp folder (`forge-Local_forge-door-<pid>-*`,
-      `forge-need-forge-door-<pid>-*`: 9 + 3 seen on 07/12): each test removes what it wrote, proven by a count.
+- [x] The door tests leave their slot notes and need files in the temp folder (`forge-Local_forge-door-<pid>-*`,
+      `forge-need-forge-door-<pid>-*`: 9 + 3 seen on 07/12): done on 23/12: each test takes away its folder, its notes and its needs, and a test counts what is left.
 - [x] The coquille on native Linux (06/12, 6 GB copy of the bench VM, desktop running, from empty): the SAME
       forge.conf, its runner compiler.sh, nothing overridden: code 0 in 191 s, zone 3 272 MiB in tmpfs, two
       give-ways under pressure (4 -> 2 -> 1 job, PSI 1.6 %), no cut.

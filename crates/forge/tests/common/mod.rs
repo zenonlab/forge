@@ -6,12 +6,28 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+/// A test's own folder, removed when the test ends, passed or not (2026-12-23: every red test left its own behind).
+pub struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A fresh folder under the system temp directory (the RAM disk when tests run through forge).
-pub fn scratch(tag: &str) -> PathBuf {
+pub fn scratch(tag: &str) -> Scratch {
     let d = std::env::temp_dir().join(format!("forge-door-{}-{tag}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d
+    Scratch(d)
 }
 
 pub fn conf(dir: &Path, target: &Path, lock: &str, extra: &str) {
@@ -59,7 +75,7 @@ pub fn project(lock: &str) -> &str {
 }
 
 /// A test's lock name, which is also its project's name. When the test ends, every state file forge wrote for THIS
-/// project (need, growth, free room, crowded mark…) is removed: 2026-12-20, 18 files of past runs lay in the shared
+/// project (place notes, need, growth, free room, crowded mark…) is removed: 2026-12-20, 18 files of past runs lay in the shared
 /// temp folder, one set per run, never capped. Only this project's own files, named by it: never another run's.
 pub struct TestLock(pub String);
 
@@ -78,6 +94,7 @@ impl std::fmt::Display for TestLock {
 
 impl Drop for TestLock {
     fn drop(&mut self) {
+        forge_os::forget_notes(&self.0);
         let need = forge_os::need_file(project(&self.0));
         let (Some(dir), Some(stem)) = (need.parent(), need.file_name().map(|n| n.to_string_lossy().into_owned())) else { return };
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {

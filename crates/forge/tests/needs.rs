@@ -4,7 +4,6 @@
 
 mod common;
 use common::*;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// Never a test of its own: what the runner of these cases runs (`play_role`).
@@ -14,7 +13,7 @@ fn eater() {
 }
 
 /// A project with one source, whose runner is this test binary playing the role each case gives it.
-fn runner_project(tag: &str, extra: &str) -> (PathBuf, TestLock) {
+fn runner_project(tag: &str, extra: &str) -> (Scratch, TestLock) {
     let (d, lock) = (scratch(tag), lock_name(tag));
     let me = std::env::current_exe().unwrap();
     std::fs::write(d.join("lib.rs"), "// a source\n").unwrap();
@@ -52,7 +51,6 @@ fn a_build_with_nothing_to_recompile_never_asks_a_compilations_memory() {
     let third = forge(&d, &["eater"], &[(ROLE, NOTHING)]);
     assert_ne!(third.status.code(), Some(0), "a newer source asks the full need: {}", said(&third));
     assert!(!said(&third).contains("nothing to recompile"), "{}", said(&third));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A runner's build zone lives under a door lease (`needs`): the lease gone, the zone has to be read back, so the full
@@ -67,7 +65,6 @@ fn a_build_whose_needed_lease_is_gone_asks_the_full_need_at_once() {
     let second = forge(&d, &["eater"], &[(ROLE, NOTHING)]);
     assert_eq!(second.status.code(), Some(0), "{}", said(&second));
     assert!(!said(&second).contains("nothing to recompile as far"), "{}", said(&second));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// What a zone given back weighs is asked from the first turn: here more than any machine has, so the build is refused
@@ -83,7 +80,6 @@ fn a_zone_to_read_back_weighs_in_the_first_ceiling_asked() {
         assert_eq!(first.status.code(), Some(0), "{tag}: {}", said(&first));
         let second = forge(&d, &["eater"], &[(ROLE, ZONE)]);
         assert_eq!(second.status.code() == Some(0), starts, "{tag}: {}", said(&second));
-        let _ = std::fs::remove_dir_all(&d);
     }
 }
 
@@ -99,7 +95,6 @@ fn an_idle_build_stopped_at_its_ceiling_starts_again_with_the_full_need() {
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     assert!(said(&o).contains("OVER ITS IDLE CEILING"), "{}", said(&o));
     assert_eq!(forge_os::read_need(project(&lock)).map(|n| n.whole_mb), Some(2_000), "the full need did not fail: {}", said(&o));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// Stopped at its ceiling, a build doubles its per-job need; the turn that succeeds MEASURES it, and that guess ends.
@@ -121,7 +116,6 @@ fn a_build_stopped_at_its_ceiling_keeps_the_measure_of_the_turn_that_succeeded()
     let o = forge(&d, &["eater"], &[(ROLE, "report:process-peak-mb 20;rebuilt-units 1")]);
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     assert_eq!(forge_os::read_need(project(&lock)).unwrap().per_job_mb, 150, "{}", said(&o));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// What a build wrote to the runner's RAM disk is kept for the next one, and forgotten when a build is stopped at its
@@ -137,7 +131,6 @@ fn a_build_keeps_what_it_wrote_to_the_ram_disk_until_one_is_stopped_at_its_ceili
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     assert!(said(&o).contains("OVER ITS MEMORY CEILING"), "{}", said(&o));
     assert_eq!(forge_os::read_disk_wrote(project(&lock)), None, "{}", said(&o));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A source younger than the binary blocks `--install` until a WHOLE release build has seen it, even one that had
@@ -164,7 +157,6 @@ fn an_install_trusts_a_whole_release_build_that_had_nothing_to_rebuild() {
     }
     std::fs::File::options().write(true).open(d.join("lib.rs")).unwrap().set_modified(later + Duration::from_secs(1)).unwrap();
     assert_eq!(install().status.code(), Some(4), "written after cargo looked: refused again");
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// Two builds of ONE project started together: the second says it waits, then starts when the first ends.
@@ -190,7 +182,6 @@ fn a_second_build_of_a_project_starts_when_the_first_ends() {
     assert!(said(&o).contains("another build of this project"), "{}", said(&o));
     assert!(released.elapsed() < Duration::from_secs(10), "{:?}", released.elapsed());
     let _ = { first }.wait();
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A build that waits at the memory door runs nothing: a build never measured, which starts only when nothing runs, starts
@@ -207,7 +198,6 @@ fn an_unmeasured_build_never_waits_for_one_that_waits_at_the_door() {
     assert!(!said(&o).contains("waiting for room"), "{}", said(&o));
     assert!(forge_os::read_need(project(&lock)).is_some(), "measured as a build that ran alone");
     drop(waiting);
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A build near its ceiling while memory is free is given more WHILE it compiles: it ends at its first turn. Its need was
@@ -221,5 +211,4 @@ fn a_build_near_its_ceiling_is_given_more_while_it_compiles() {
     let o = forge(&d, &["eater"], &[(ROLE, "press:500:300")]);
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     assert!(said(&o).contains("memory ceiling raised to 900 MB") && !said(&o).contains("OVER ITS MEMORY CEILING"), "{}", said(&o));
-    let _ = std::fs::remove_dir_all(&d);
 }

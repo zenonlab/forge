@@ -23,7 +23,8 @@ fn a_green_build_ends_what_it_left_behind_without_the_kill_program() {
     std::fs::set_permissions(bin.join("kill"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let build = d.join("build.sh");
     std::fs::write(&build, "(sleep 60; echo late) &\necho built\n").unwrap();
-    conf(&d, &d.join("target"), &lock_name("green-tree"), "runner sh");
+    let lock = lock_name("green-tree");
+    conf(&d, &d.join("target"), &lock, "runner sh");
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let mut f = bare(&d).arg(&build).env("PATH", path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     // The program left behind holds forge's stdout: the end of the read proves it is gone, the kernel says when.
@@ -39,5 +40,4 @@ fn a_green_build_ends_what_it_left_behind_without_the_kill_program() {
     let text = rx.recv_timeout(Duration::from_secs(10)).expect("a program the build left behind still runs");
     assert_eq!(text, "built\n");
     assert!(!called.exists(), "the `kill` program was called: {}", std::fs::read_to_string(&called).unwrap_or_default());
-    let _ = std::fs::remove_dir_all(&d);
 }

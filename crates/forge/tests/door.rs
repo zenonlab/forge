@@ -9,16 +9,22 @@ use common::*;
 use std::path::Path;
 use std::process::Command;
 
-/// A finished test leaves none of its state files behind. Red with the `Drop` of `TestLock` removed.
+/// A finished test leaves nothing behind: state files, place notes, its folder. Red with a `Drop` of `common` removed.
 #[test]
 fn a_test_project_leaves_no_state_file_behind() {
-    let need = {
-        let lock = lock_name("leftover");
+    let (need, folder) = {
+        let (lock, d) = (lock_name("leftover"), scratch("leftover"));
+        drop(forge_os::take_place(&lock, 0, 0, 1).unwrap().expect("a free place"));
         let need = forge_os::need_file(project(&lock));
         std::fs::write(&need, "1\n").unwrap();
         std::fs::write(need.with_file_name(format!("{}_growth", need.file_name().unwrap().to_string_lossy())), "1\n").unwrap();
-        need
+        (need, d.to_path_buf())
     };
+    assert!(!folder.exists(), "left behind: {}", folder.display());
+    let notes = forge_os::shared_file("x");
+    let mine = format!("forge-door-{}-leftover", std::process::id());
+    let kept: Vec<_> = std::fs::read_dir(notes.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().contains(&mine)).collect();
+    assert!(kept.is_empty(), "left behind: {kept:?}");
     let stem = need.file_name().unwrap().to_string_lossy().into_owned();
     let left: Vec<_> = std::fs::read_dir(need.parent().unwrap()).unwrap().flatten().filter(|e| own_state_file(&e.file_name().to_string_lossy(), &stem)).collect();
     assert!(!own_state_file("forge-need-forge-door-1-evict-idle", "forge-need-forge-door-1-evict"), "another test's tag starting the same is never touched");
@@ -32,7 +38,8 @@ fn a_test_project_leaves_no_state_file_behind() {
 fn install_puts_the_new_binary_in_and_leaves_no_old_copy() {
     let d = scratch("install");
     let target = d.join("target");
-    conf(&d, &target, &lock_name("install"), "");
+    let lock = lock_name("install");
+    conf(&d, &target, &lock, "");
     let file = format!("tool{}", std::env::consts::EXE_SUFFIX);
     let dest = d.join("release");
     std::fs::create_dir_all(target.join("release")).unwrap();
@@ -99,7 +106,6 @@ fn an_unmeasured_build_waits_for_the_running_one_and_the_kernel_wakes_it() {
     let _ = std::io::Read::read_to_string(&mut err, &mut rest);
     assert_eq!(code.and_then(|s| s.code()), Some(0), "the woken build: {rest}");
     assert!(forge_os::read_need(project(&lock)).is_some(), "its first build is its measure");
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -117,7 +123,6 @@ fn a_measured_build_starts_beside_a_running_one_with_the_jobs_that_fit() {
     // `cmd /c set X` prints `X=value`, `printenv X` the value alone.
     let jobs: u32 = out.lines().map(|l| l.trim().trim_start_matches("CARGO_BUILD_JOBS=")).find_map(|v| v.parse().ok()).expect(&out);
     assert!(jobs >= 1 && jobs as usize <= forge_os::places(), "the jobs the arbiter gave: {out}");
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[cfg(windows)]
@@ -127,11 +132,11 @@ fn a_missing_drive_is_refused_by_name() {
     // The first letter from the end of the alphabet that no drive uses on this machine.
     let free = ('D'..='Z').rev().find(|l| !Path::new(&format!("{l}:\\")).exists()).expect("a free drive letter");
     let target = std::path::PathBuf::from(format!("{free}:\\cargo-target\\door"));
-    conf(&d, &target, &lock_name("drive"), "");
+    let lock = lock_name("drive");
+    conf(&d, &target, &lock, "");
     let o = forge(&d, &["build"], &[]);
     assert_eq!(o.status.code(), Some(4), "{}", said(&o));
     assert!(said(&o).contains(&format!("REFUSED: drive {free}:\\ of {} does not exist", target.display())), "{}", said(&o));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[cfg(windows)]
@@ -141,7 +146,8 @@ fn a_missing_drive_is_brought_back_by_the_machine_command_only_when_memory_allow
     let free = ('D'..='Z').rev().find(|l| !Path::new(&format!("{l}:\\")).exists()).expect("a free drive letter");
     let target = std::path::PathBuf::from(format!("{free}:\\cargo-target\\door"));
     let mark = d.join("brought");
-    conf(&d, &target, &lock_name("bring"), &format!("bring-drive cmd /c mkdir {}", mark.display()));
+    let lock = lock_name("bring");
+    conf(&d, &target, &lock, &format!("bring-drive cmd /c mkdir {}", mark.display()));
     // Memory short (the reason Windows took the drive away): never brought back, named.
     let machine = d.join("admit.conf");
     std::fs::write(&machine, "floor-mb 999999999\n").unwrap();
@@ -153,7 +159,6 @@ fn a_missing_drive_is_brought_back_by_the_machine_command_only_when_memory_allow
     assert_eq!(o.status.code(), Some(4), "{}", said(&o));
     assert!(mark.is_dir(), "bring-drive never ran: {}", said(&o));
     assert!(said(&o).contains("bring-drive: ") && said(&o).contains("still does not exist"), "{}", said(&o));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -173,7 +178,8 @@ fn eviction_takes_idle_projects_oldest_first_then_refuses_with_4() {
     };
     stamp("old", 2 * 86_400);
     stamp("recent", 0);
-    conf(&d, &root.join("door"), &lock_name("evict"), &format!("evict-root {}\nfloor-disk-mb 999999999", root.display()));
+    let lock = lock_name("evict");
+    conf(&d, &root.join("door"), &lock, &format!("evict-root {}\nfloor-disk-mb 999999999", root.display()));
     let o = forge(&d, &["build"], &[]);
     let s = said(&o);
     assert_eq!(o.status.code(), Some(4), "{s}");
@@ -183,7 +189,6 @@ fn eviction_takes_idle_projects_oldest_first_then_refuses_with_4() {
     assert!(forge_os::only_marker(&root.join("old")) && forge_os::only_marker(&root.join("recent")), "emptied, markers kept");
     assert!(root.join("tmp").is_dir() && root.join("door").is_dir(), "tmp and the project itself are never evicted");
     assert!(root.join("a-file").is_file() && !s.contains("a-file"), "a plain file is no build directory: {s}");
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// `forge --evict-idle` (the machine's memory watcher, no build running, no forge.conf): floors clear =
@@ -191,6 +196,7 @@ fn eviction_takes_idle_projects_oldest_first_then_refuses_with_4() {
 #[test]
 fn evict_idle_gives_room_back_with_no_build_and_never_touches_a_held_directory() {
     let d = scratch("evict-idle");
+    let lock = lock_name("evict-idle");
     let root = d.join("builds");
     for n in ["old", "held", "tmp"] {
         std::fs::create_dir_all(root.join(n)).unwrap();
@@ -199,7 +205,7 @@ fn evict_idle_gives_room_back_with_no_build_and_never_touches_a_held_directory()
     let machine = |floor: &str| {
         let text = format!(
             "target {}/{{name}}\ntemp {}\nlock {}\nbudget-s 40\nfloor-disk-mb {floor}\nfloor-commit-mb 0\npriority 1\nevict-root {}\n",
-            root.display(), d.join("tmp").display(), lock_name("evict-idle"), root.display()
+            root.display(), d.join("tmp").display(), &*lock, root.display()
         );
         std::fs::write(d.join("machine.conf"), forge_config::fill_machine(&text).unwrap().text).unwrap();
     };
@@ -220,7 +226,6 @@ fn evict_idle_gives_room_back_with_no_build_and_never_touches_a_held_directory()
     assert!(forge_os::only_marker(&root.join("old")), "the idle directory is emptied, its marker kept");
     assert!(root.join("held").join("blob").is_file() && root.join("tmp").join("blob").is_file(), "held and tmp untouched");
     drop(building);
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// PARK (operator, 2026-12-20): an evicted build directory is kept on the park disk first (never its
@@ -263,17 +268,16 @@ fn an_evicted_build_directory_is_parked_and_comes_back_at_the_next_build() {
     assert_eq!(o.status.code(), Some(0), "{s}");
     assert!(s.contains("parked build directory restored (1 MB"), "{s}");
     assert!(dir.join("debug/deps/a.rlib").is_file(), "the parked artifact did not come back");
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
 fn over_budget_stops_cargo_and_exits_6_with_the_former_message() {
     let d = scratch("budget");
-    conf(&d, &d.join("target"), &lock_name("budget"), "budget-s 0");
+    let lock = lock_name("budget");
+    conf(&d, &d.join("target"), &lock, "budget-s 0");
     let o = forge(&d, &["--version"], &[]);
     assert_eq!(o.status.code(), Some(6), "{}", said(&o));
     assert!(said(&o).contains("OVER BUDGET: cargo --version ran past 0 s; its own process tree was stopped"), "{}", said(&o));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -283,7 +287,6 @@ fn a_missing_key_without_a_machine_file_names_the_machine_file() {
     let o = forge(&d, &["build"], &[]);
     assert_eq!(o.status.code(), Some(4), "{}", said(&o));
     assert!(said(&o).contains("no machine file: write") && said(&o).contains("no-machine-file"), "{}", said(&o));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// The role this binary plays when forge runs it as a runner (`common::play_role`).
@@ -296,13 +299,13 @@ fn eater() {
 #[test]
 fn the_ram_floor_is_the_memory_doors_own() {
     let d = scratch("floor");
-    conf(&d, &d.join("target"), &lock_name("floor"), "");
+    let lock = lock_name("floor");
+    conf(&d, &d.join("target"), &lock, "");
     let machine = d.join("admit.conf");
     std::fs::write(&machine, "floor-mb 1234\n").unwrap();
     let o = forge(&d, &["--status"], &[("ADMIT_MACHINE_CONF", machine.to_str().unwrap())]);
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(out.contains("floors 0/1234/0"), "{out}{}", said(&o));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// The memory door (admit) refuses, by name and before anything starts, a build the machine cannot hold:
@@ -319,7 +322,6 @@ fn the_memory_door_refuses_a_build_the_machine_cannot_hold() {
     assert_eq!(o.status.code(), Some(4), "{}", said(&o));
     assert!(said(&o).contains("REFUSED by the memory door") && said(&o).contains("999999999 MB floor"), "{}", said(&o));
     assert!(o.stdout.is_empty(), "the runner ran past the door: {}", String::from_utf8_lossy(&o.stdout));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A build that hits the ceiling the door gave it failed for want of memory: forge grows its need and starts
@@ -337,7 +339,6 @@ fn a_build_that_hits_its_memory_ceiling_grows_its_need_and_starts_again() {
     let o = forge(&d, &["eater"], &[(ROLE, "eat:700")]);
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     assert!(said(&o).contains("OVER ITS MEMORY CEILING: cargo failed at the 600 MB the door gave it; its need is now 1200 MB"), "{}", said(&o));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A runner that applies the ceiling out of forge's sight (WSL) says it hit it by `ceiling-exit`: the need
@@ -353,7 +354,6 @@ fn a_runner_that_says_it_hit_its_ceiling_grows_its_need_and_starts_again() {
     let o = forge(&d, &["eater"], &[(ROLE, &format!("once:{}", mark.display()))]);
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     assert!(said(&o).contains("its need is now 1200 MB, it starts again"), "{}", said(&o));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A runner sees what forge cannot (a WSL rustc, its tmpfs): its report sets one job's cost and the in-ceiling
@@ -376,7 +376,6 @@ fn a_runner_report_sets_one_jobs_cost_and_its_ram_disk() {
     assert!(said(&o).contains("runner report refused, measured without it: unknown report key: swap-mb"), "{}", said(&o));
     let n = forge_os::read_need(project(&lock)).unwrap();
     assert_eq!((n.per_job_mb, n.inside_mb), (812, 2_648), "a refused report never lowers the need: {n:?}");
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// The relay (admit priority): a running build holds room a more important job needs. The job asks at the
@@ -416,7 +415,6 @@ fn a_build_gives_way_to_a_more_important_job_and_starts_again_after_it() {
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     assert!(said(&o).contains("GAVE WAY: ai answer matters more"), "{}", said(&o));
     let _ = std::fs::remove_file(forge_os::need_file(project(&lock)));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// 2026-12-20 (pass 1797791380: a bench copy waited 568 ms for a build that looked once a second): the build's
@@ -445,7 +443,6 @@ fn a_ledger_write_wakes_a_build_waiting_on_the_ledger_at_once() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
     assert_eq!(code, Some(0));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// 2026-12-13: a build with no room WAITS at the door (its wait reported to the caller that times it), then
@@ -485,7 +482,6 @@ fn a_build_with_no_room_waits_at_the_door_and_starts_when_the_room_comes_back() 
     // The jobs are said once the door gave them, never before the wait that may change them (F25).
     assert!(r.find("cores ").is_none_or(|c| Some(c) > r.find("\ndone ")), "{r:?}");
     let _ = std::fs::remove_file(forge_os::need_file(project(&lock)));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// Cores through the same door (admit DESIGN.md section 10): a build declares its jobs as cores, waits while a job that
@@ -533,7 +529,6 @@ fn a_build_declares_its_cores_waits_for_them_and_cargo_gets_the_doors_count() {
     let o = build.wait_with_output().unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     assert!(said(&o).contains("waiting for cores"), "the build never waited for the held cores: {}", said(&o));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// The RAM-disk growth of a project is what ITS target grew by: 0 is a measure (a runner writing elsewhere), a
@@ -579,11 +574,11 @@ fn a_measured_need_is_kept_where_a_reboot_does_not_empty_it() {
 #[test]
 fn the_build_is_the_kernels_first_victim_on_memory_exhaustion() {
     let d = scratch("oom");
-    conf(&d, &d.join("target"), &lock_name("oom"), "runner cat");
+    let lock = lock_name("oom");
+    conf(&d, &d.join("target"), &lock, "runner cat");
     let o = forge(&d, &["/proc/self/oom_score_adj"], &[]);
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "1000", "{}", said(&o));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -602,7 +597,6 @@ fn the_runner_replaces_cargo_and_is_told_the_lock_is_held() {
             assert!(out.split(['=', ':', '\r', '\n']).any(|e| e == v), "WSLENV must carry {v} across WSL: {out}");
         }
     }
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -610,22 +604,22 @@ fn make_room_runs_before_a_floor_refusal_and_is_named() {
     let d = scratch("room");
     let made = d.join("made");
     let mkdir = if cfg!(windows) { format!("cmd /c mkdir {}", made.display()) } else { format!("mkdir {}", made.display()) };
-    conf(&d, &d.join("target"), &lock_name("room"), &format!("floor-disk-mb 999999999999\nmake-room {mkdir}"));
+    let lock = lock_name("room");
+    conf(&d, &d.join("target"), &lock, &format!("floor-disk-mb 999999999999\nmake-room {mkdir}"));
     let o = forge(&d, &["build"], &[]);
     assert_eq!(o.status.code(), Some(4), "{}", said(&o));
     assert!(made.is_dir(), "make-room never ran: {}", said(&o));
     assert!(said(&o).contains("make-room: ") && said(&o).contains("make-room did not clear it"), "{}", said(&o));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
 fn an_unknown_key_is_refused_with_4() {
     let d = scratch("conf");
-    conf(&d, &d.join("target"), &lock_name("conf"), "jobs 4");
+    let lock = lock_name("conf");
+    conf(&d, &d.join("target"), &lock, "jobs 4");
     let o = forge(&d, &["build"], &[]);
     assert_eq!(o.status.code(), Some(4), "{}", said(&o));
     assert!(said(&o).contains("unknown key \"jobs\""), "{}", said(&o));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// `forge --hold-lock` run as WSL's cargo wrapper runs it: stdin a pipe, the first line read.
@@ -679,7 +673,6 @@ fn hold_lock_holds_until_stdin_closes_and_believes_a_claim_only_while_held() {
     assert_eq!(forge_os::running(&lock, None).len(), 1, "a stale claim must still take a place");
     drop(stale.stdin.take());
     assert_eq!(stale.wait().unwrap().code(), Some(0));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A runner that prints at once, then lives far longer than any bound here (no build, no network).
@@ -699,7 +692,8 @@ fn killing_forge_stops_its_build_tree() {
     use std::io::Read;
     let d = scratch("killed");
     let (runner, arg) = long_runner(&d);
-    conf(&d, &d.join("target"), &lock_name("killed"), &runner);
+    let lock = lock_name("killed");
+    conf(&d, &d.join("target"), &lock, &runner);
     let mut c = bare(&d);
     let mut f = c.arg(&arg).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
     // The build shares forge's stdout: its first byte proves it runs; EOF proves every holder is gone.
@@ -716,7 +710,6 @@ fn killing_forge_stops_its_build_tree() {
     });
     // A BOUND, not a wait: the kernel wakes the reader the moment the last holder dies.
     assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "forge was killed but its build still runs (orphaned)");
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// Every forge these tests start goes through `bare()`: its own ledger, no machine file, no inherited lock or

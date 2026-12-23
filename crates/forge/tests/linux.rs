@@ -31,5 +31,4 @@ fn a_linux_binary_is_installed_through_the_machines_linux_never_older_than_its_s
     assert_eq!(done.status.code(), Some(0), "{}", said(&done));
     let ran = String::from_utf8_lossy(&done.stdout).into_owned();
     assert!(ran.contains(&format!("install -m 755 /dev/shm/{name}/release/app /opt/bin/app")), "{ran}");
-    let _ = std::fs::remove_dir_all(&d);
 }
