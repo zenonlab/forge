@@ -210,6 +210,13 @@ pub fn play_role() {
         std::fs::write(format!("{mark}.again"), "").unwrap();
         std::process::exit(12);
     }
+    // ... and the turn that succeeds reports the lines of `<file>.report`, when the case wrote one.
+    if let Ok(r) = std::env::var(ROLE)
+        && let Some(mark) = r.strip_prefix("once:")
+        && let Ok(text) = std::fs::read_to_string(format!("{mark}.report"))
+    {
+        std::fs::write(std::env::var(forge_os::REPORT_VAR).expect("forge names the report file"), text).unwrap();
+    }
     if let Ok(r) = std::env::var(ROLE)
         && let Some(mb) = r.strip_prefix("eat:")
     {

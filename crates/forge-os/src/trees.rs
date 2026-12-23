@@ -2,9 +2,22 @@
 
 use super::*;
 
-/// What a build recompiled, read from cargo's own record: one folder per unit (crate, build script) in each
-/// `.fingerprint` of the target (`<profile>/.fingerprint`, `<triple>/<profile>/.fingerprint`); a unit was rebuilt when a
-/// file of its folder was written at or after `since`. Returns `(profile folder, rebuilt, units)`, profiles with no
+/// The record folders of a profile's units, wherever this cargo keeps them: `.fingerprint/<unit>` (up to cargo 1.99),
+/// `build/<package>/<hash>/fingerprint` (cargo 1.100). WARNING: a layout missing here reads as « nothing rebuilt », and
+/// the project's need is then never measured (2026-12-23: weeks of one job on a 12-core machine).
+fn unit_records(profile: &Path) -> Vec<PathBuf> {
+    let folders = |d: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(d).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect()
+    };
+    let mut units = folders(&profile.join(".fingerprint"));
+    let by_hash = folders(&profile.join("build")).into_iter().flat_map(|package| folders(&package));
+    units.extend(by_hash.map(|unit| unit.join("fingerprint")).filter(|record| record.is_dir()));
+    units
+}
+
+/// What a build recompiled, read from cargo's own record: one folder per unit (crate, build script, `unit_records`) in
+/// each profile of the target (`<profile>`, `<triple>/<profile>`); a unit was rebuilt when a file of its folder was
+/// written at or after `since`. Returns `(profile folder, rebuilt, units)`, profiles with no
 /// unit left out. WARNING: never the folder's own date: Windows does not move it when a file inside is rewritten.
 /// The proof of « compile only what is needed » (operator 2026-12-20): every build says it, nobody has to ask.
 pub fn rebuilt_units(target: &Path, since: std::time::SystemTime) -> Vec<(String, usize, usize)> {
@@ -14,8 +27,7 @@ pub fn rebuilt_units(target: &Path, since: std::time::SystemTime) -> Vec<(String
     };
     let mut out = Vec::new();
     let mut look = |profile: &Path, name: String| {
-        let Ok(rd) = std::fs::read_dir(profile.join(".fingerprint")) else { return };
-        let units: Vec<PathBuf> = rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect();
+        let units = unit_records(profile);
         if !units.is_empty() {
             out.push((name, units.iter().filter(|u| fresh(u)).count(), units.len()));
         }
@@ -274,6 +286,28 @@ mod tests {
         let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
         assert_eq!(rebuilt_units(&t, since), [("debug".to_string(), 1, 3), ("x86/release".to_string(), 1, 1)]);
         assert!(rebuilt_units(&t.join("none"), since).is_empty());
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// Cargo 1.100 keeps a unit's record under `build/<package>/<hash>/fingerprint`: read like the older place, and a
+    /// build script's output beside it is no unit.
+    #[test]
+    fn a_unit_is_counted_wherever_this_cargo_keeps_its_record() {
+        let t = std::env::temp_dir().join(format!("forge-records-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for (unit, new) in [("debug/build/a/1/fingerprint", true), ("debug/build/a/2/fingerprint", false), ("debug/build/b/3/fingerprint", true), ("x86/release/build/c/4/fingerprint", false)] {
+            let d = t.join(unit);
+            std::fs::create_dir_all(&d).unwrap();
+            let f = std::fs::File::create(d.join("lib-x")).unwrap();
+            if !new {
+                f.set_modified(old).unwrap();
+            }
+        }
+        std::fs::create_dir_all(t.join("debug/build/a/1/out")).unwrap();
+        std::fs::create_dir_all(t.join("debug/build/old-5/out")).unwrap();
+        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        assert_eq!(rebuilt_units(&t, since), [("debug".to_string(), 2, 3), ("x86/release".to_string(), 0, 1)]);
         let _ = std::fs::remove_dir_all(&t);
     }
 

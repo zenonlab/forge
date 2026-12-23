@@ -28,7 +28,7 @@ pub(crate) fn find_conf(start: &Path) -> Option<PathBuf> {
 
 /// The machine file's text, or `(empty, Some(where it was looked for))` when absent.
 pub(crate) fn machine_file() -> Result<(String, Option<String>), String> {
-    let machine_path = std::env::var_os("FORGE_MACHINE_CONF").map(PathBuf::from).or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(MACHINE_FILE))));
+    let machine_path = std::env::var_os("FORGE_MACHINE_CONF").map(PathBuf::from).or_else(|| forge_os::own_exe().ok().and_then(|e| e.parent().map(|d| d.join(MACHINE_FILE))));
     Ok(match &machine_path {
         Some(p) if p.is_file() => (std::fs::read_to_string(p).map_err(|e| format!("REFUSED: {} unreadable ({e})", p.display()))?, None),
         p => (String::new(), Some(p.as_ref().map_or_else(|| MACHINE_FILE.to_string(), |p| p.display().to_string()))),

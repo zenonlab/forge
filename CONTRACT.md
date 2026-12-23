@@ -20,6 +20,18 @@ changing its clause in the same commit.
   peak), kept per project beside the places; a crowded build never overwrites a lone measure. Builds run
   at the lowest priority (`nice -n 19`, BELOW_NORMAL). Tests: `forge-decide::the_need_is_measured_alone_and_never_overwritten_by_a_crowded_build`,
   the door wait test (its first build is its measure).
+  A build stopped at its ceiling doubles its per-job need: a GUESS, replaced by the biggest process of the first lone
+  build that succeeds and says what it rebuilt, never under what such a build measured before (2026-12-23: 3 858 MB a
+  job kept forever for a compiler of about 600, one job of twelve). Tests:
+  `forge-decide::a_guess_made_at_a_ceiling_is_replaced_by_the_first_measure`,
+  `needs::a_build_stopped_at_its_ceiling_keeps_the_measure_of_the_turn_that_succeeded`.
+  The RAM disk inside its ceiling is counted as twice what the last successful build wrote there (256 MB at least),
+  never more than the room left on it (`disk_ahead`, 2026-12-23: the biggest growth ever left 1 job of the 7 that
+  fitted). A build stopped at its ceiling forgets it and counts the whole disk again; with fewer jobs than the turn
+  that failed it asks the same ceiling, otherwise half as much again (`above_hit`). Tests:
+  `forge-decide::a_build_sets_aside_the_disk_its_last_one_wrote_never_the_biggest_ever`,
+  `forge-decide::a_stopped_build_with_fewer_jobs_asks_the_same_ceiling_again`,
+  `needs::a_build_keeps_what_it_wrote_to_the_ram_disk_until_one_is_stopped_at_its_ceiling`.
 - F2c. Memory pressure (memory left under `floor-ram-mb`, or Linux PSI full avg10 above 1 %): the youngest
   build gives way ("GAVE WAY: ...", its tree stopped, admitted again with the same jobs, or half alone);
   an older one keeps its work; alone with 1 job = cut (7) only when full avg10 stays at 60 % for 30 s
@@ -178,7 +190,8 @@ changing its clause in the same commit.
 - F6e (addition). Before a whole machine stops (Windows service stop or shutdown, Linux shutdown), its caller runs
   `forge --evict-idle all`: every idle directory is parked before the RAM disk goes.
 - F19. Every successful build ends with `rebuilt: <profile> N of M units` (or `rebuilt: nothing`), read from cargo's
-  fingerprints, and compares itself with the project's last successful build (`<project>.last`: its key and the
+  fingerprints in either of its layouts (`.fingerprint/<unit>`, or `build/<package>/<hash>/fingerprint` since cargo 1.100;
+  test `a_unit_is_counted_wherever_this_cargo_keeps_its_record`), and compares itself with the project's last successful build (`<project>.last`: its key and the
   newest source at its start). Units rebuilt with no newer source are said and journaled: `REBUILT WITHOUT A
   CHANGE` with the same key (`forge_decide::build_key`: verb, packages, features, profile, target; `test` and
   `build --tests` alike), `rebuilt without a source change … arguments moved from … to …` otherwise. Tests:

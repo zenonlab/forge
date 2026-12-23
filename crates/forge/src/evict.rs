@@ -178,7 +178,7 @@ pub(crate) fn lease_build_dirs(root: &Path) -> i32 {
         say("REFUSED: admit is neither next to forge nor on the PATH: the idle build directories are not leased to the memory door");
         return REFUSED;
     };
-    let Ok(me) = std::env::current_exe() else {
+    let Ok(me) = forge_os::own_exe() else {
         say("REFUSED: cannot find forge itself for the lease's release");
         return REFUSED;
     };

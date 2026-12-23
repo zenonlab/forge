@@ -48,6 +48,19 @@ pub fn bounded_by_disk(need: Need, free_mb: Option<u64>) -> Need {
     }
 }
 
+/// What the next build may write to its in-ceiling RAM disk, as its admission counts it: never more than the room left
+/// there (`free_mb`), and twice what the LAST successful build wrote (`wrote_mb`, a margin under it), since the next one
+/// is most often the same kind. 🛑 2026-12-23: the biggest growth ever was set aside at every build; an edit that wrote
+/// 31 MB left 1 job of the 7 that fitted. Wrong (a full rebuild after an edit) = stopped at its ceiling, `wrote_mb`
+/// forgotten, started again counting the whole disk: a turn, never a failure.
+pub fn disk_ahead(free_mb: Option<u64>, wrote_mb: Option<u64>) -> Option<u64> {
+    let likely = wrote_mb.map(|w| w.saturating_mul(2).max(DISK_MARGIN_MB));
+    free_mb.into_iter().chain(likely).min()
+}
+
+/// The least RAM disk counted for a build that wrote nearly nothing last time (MB).
+pub const DISK_MARGIN_MB: u64 = 256;
+
 /// One more build of a project whose need is `need` (`None` = never measured on this machine).
 /// Room for this build's jobs (MB): RAM left − the machine's reserve − what the running builds reserved and may
 /// still take − what the memory door promised to jobs that are NOT builds (a VM, local AI).
@@ -122,9 +135,12 @@ pub fn ceiling(need: Option<Need>, reserved_mb: u64, room_mb: u64) -> (u64, u64)
 /// need « grown » to 13 GB, because the floor (its jobs only, never its RAM disk: 09/12) fell back under the
 /// ceiling that had just failed and the door gave that floor again: an endless loop of the same failure. Now the
 /// door gives more or the build waits for it (a bounded wait: wait-limit-s).
-pub fn above_hit((min_mb, max_mb): (u64, u64), hit_mb: Option<u64>) -> (u64, u64) {
-    let Some(h) = hit_mb else { return (min_mb, max_mb) };
-    let min = min_mb.max(h.saturating_add(h / 2));
+/// `hit` = `(ceiling, jobs)` of the turn that failed. With FEWER jobs than it had (`jobs`), the same ceiling is another
+/// attempt, not the same failure: its floor is that ceiling alone, which the door has just granted. Jobs only go down
+/// that way, so it ends; asking more there would wait for room a small machine never has (2026-12-23).
+pub fn above_hit((min_mb, max_mb): (u64, u64), hit: Option<(u64, u32)>, jobs: u32) -> (u64, u64) {
+    let Some((h, had)) = hit else { return (min_mb, max_mb) };
+    let min = min_mb.max(if jobs < had { h } else { h.saturating_add(h / 2) });
     (min, max_mb.max(min))
 }
 
@@ -183,6 +199,16 @@ pub fn next_need(known: Option<Need>, known_provisional: bool, measured: Need, c
     }
 }
 
+/// The stored need with its GUESS taken out: `measured_job_mb` = the biggest job a successful lone build ever measured
+/// (`None`: never). A build stopped at its ceiling DOUBLES its per-job need (`grown_need`), a guess that must only last
+/// until a build succeeds: the turn that follows the stop runs again the very units that were in flight, so its biggest
+/// process IS the cost of one job. 🛑 2026-12-23: kept as a measure, such a guess read 3 858 MB a job for a compiler of
+/// about 600: that project built on ONE job of twelve for days, and nothing could ever lower it. The whole and the RAM
+/// disk keep theirs (a ceiling too high costs nothing, too low costs a turn).
+pub fn settled_need(stored: Option<Need>, measured_job_mb: Option<u64>) -> Option<Need> {
+    stored.map(|n| Need { per_job_mb: measured_job_mb.unwrap_or(0), ..n })
+}
+
 /// The need the door ADMITS with: a provisional (crowded) need is no measure, so the build runs as an unmeasured
 /// one (alone, `None`); otherwise the stored need bounded by its RAM disk's room (`bounded_by_disk`).
 pub fn admitted_need(stored: Option<Need>, provisional: bool, disk_free_mb: Option<u64>) -> Option<Need> {
@@ -222,6 +248,18 @@ pub struct Report {
     pub ram_disk_free_mb: Option<u64>,
     /// `rebuilt-units`: how many units cargo recompiled there (a count, not MB): 0 = the build had nothing to do.
     pub rebuilt_units: Option<u64>,
+}
+
+/// The biggest job a build MEASURED, kept as the floor a later guess ends at (`settled_need`): only when the build says
+/// what it rebuilt (an empty pass measures ~100 MB) and ran alone (a provisional need counts its neighbours).
+pub fn job_measured(says_what_it_rebuilt: bool, provisional: bool, need: Need) -> Option<u64> {
+    (says_what_it_rebuilt && !provisional).then_some(need.per_job_mb)
+}
+
+/// What a build wrote to its runner's RAM disk, kept for the next one (`disk_ahead`): only a build that SUCCEEDED and SAID
+/// it; a failed one wrote a fraction, a silent one nothing known.
+pub fn disk_written(code: i32, said: Report) -> Option<u64> {
+    (code == 0).then_some(said.ram_disk_mb).flatten()
 }
 
 /// Reads a runner's report. ⚠️ An unknown key or a value that is not a number REFUSES the whole report (named):
@@ -322,11 +360,50 @@ mod ceiling_tests {
 
     #[test]
     fn a_build_never_starts_again_at_the_ceiling_it_just_failed_at() {
-        assert_eq!(above_hit((4_400, 26_000), None), (4_400, 26_000));
-        assert_eq!(above_hit((4_400, 26_000), Some(4_426)), (6_639, 26_000), "the same failure again: an endless loop");
-        assert_eq!(above_hit((8_000, 26_000), Some(4_426)), (8_000, 26_000), "a floor already above stays");
-        assert_eq!(above_hit((4_400, 5_000), Some(4_426)), (6_639, 6_639), "a max under the new floor rises to it");
-        assert!(above_hit((1, 2), Some(u64::MAX)).0 == u64::MAX, "never an overflow");
+        assert_eq!(above_hit((4_400, 26_000), None, 1), (4_400, 26_000));
+        assert_eq!(above_hit((4_400, 26_000), Some((4_426, 1)), 1), (6_639, 26_000), "the same failure again: an endless loop");
+        assert_eq!(above_hit((8_000, 26_000), Some((4_426, 1)), 1), (8_000, 26_000), "a floor already above stays");
+        assert_eq!(above_hit((4_400, 5_000), Some((4_426, 1)), 1), (6_639, 6_639), "a max under the new floor rises to it");
+        assert!(above_hit((1, 2), Some((u64::MAX, 1)), 1).0 == u64::MAX, "never an overflow");
+    }
+
+    /// Fewer jobs at the same ceiling is another attempt: asked there, never above what the machine just had.
+    #[test]
+    fn a_stopped_build_with_fewer_jobs_asks_the_same_ceiling_again() {
+        assert_eq!(above_hit((417, 9_000), Some((3_320, 7)), 1), (3_320, 9_000));
+        assert_eq!(above_hit((417, 9_000), Some((3_320, 7)), 7), (4_980, 9_000), "as many jobs: the same failure");
+        assert_eq!(above_hit((417, 9_000), Some((3_320, 7)), 8), (4_980, 9_000));
+        assert_eq!(above_hit((4_000, 9_000), Some((3_320, 7)), 1), (4_000, 9_000), "its own floor stays");
+    }
+
+    /// 2026-12-23, the coquille: 3 320 MB of room, 417 MB a job. Its biggest disk growth ever set aside = 1 job; what its
+    /// last build wrote = 7. A full rebuild last time, or nothing known, still counts the whole disk.
+    #[test]
+    fn a_build_sets_aside_the_disk_its_last_one_wrote_never_the_biggest_ever() {
+        let stored = Need { per_job_mb: 417, whole_mb: 13_438, inside_mb: 8_958 };
+        let jobs = |wrote| admit(3_320, 0, admitted_need(Some(stored), false, disk_ahead(Some(2_529), wrote)), 12);
+        assert_eq!(jobs(Some(31)), Admit::Start { jobs: 7 });
+        assert_eq!(jobs(None), Admit::Start { jobs: 1 }, "nothing known: the room left there");
+        assert_eq!(jobs(Some(2_600)), Admit::Start { jobs: 1 }, "never more than the room left there");
+        assert_eq!(disk_ahead(None, Some(400)), Some(800));
+        assert_eq!(disk_ahead(None, None), None);
+    }
+
+    #[test]
+    fn a_job_is_measured_only_by_a_lone_build_that_says_what_it_rebuilt() {
+        let need = Need { per_job_mb: 608, whole_mb: 2_000, inside_mb: 0 };
+        assert_eq!(job_measured(true, false, need), Some(608));
+        assert_eq!(job_measured(false, false, need), None, "nothing says it was not an empty pass");
+        assert_eq!(job_measured(true, true, need), None, "its neighbours are counted in it");
+        assert_eq!(job_measured(false, true, need), None);
+    }
+
+    #[test]
+    fn only_a_successful_build_that_said_it_keeps_what_it_wrote() {
+        let said = |mb| Report { ram_disk_mb: mb, ..Default::default() };
+        assert_eq!(disk_written(0, said(Some(31))), Some(31));
+        assert_eq!(disk_written(12, said(Some(31))), None, "a failed build wrote a fraction");
+        assert_eq!(disk_written(0, said(None)), None, "a silent runner measured nothing");
     }
 
     #[test]
@@ -364,6 +441,20 @@ mod ceiling_tests {
         assert_eq!(next_need(None, false, lone, false), Some((lone, false)));
         assert_eq!(admitted_need(Some(crowded), true, None), None, "a provisional need is admitted as unmeasured: alone");
         assert_eq!(admitted_need(Some(lone), false, None), Some(lone));
+    }
+
+    /// 2026-12-23: 3 858 MB a job, a guess doubled after a stop, bought one job of twelve for days.
+    #[test]
+    fn a_guess_made_at_a_ceiling_is_replaced_by_the_first_measure() {
+        let known = Need { per_job_mb: 600, whole_mb: 3_000, inside_mb: 100 };
+        let guess = grown_need(Some(known), 4_000, 1, None);
+        assert_eq!(guess.per_job_mb, 7_900, "one job stopped at the ceiling: doubled");
+        let m = |per_job_mb| Need { per_job_mb, whole_mb: 1_000, inside_mb: 0 };
+        let after = |job| next_need(settled_need(Some(guess), Some(600)), false, m(job), false).unwrap().0;
+        assert_eq!(after(812), Need { per_job_mb: 812, ..guess }, "the measure, the whole and the disk kept");
+        assert_eq!(after(40).per_job_mb, 600, "a small build never goes under what was measured before");
+        assert_eq!(next_need(settled_need(Some(guess), None), false, m(812), false).unwrap().0.per_job_mb, 812, "never measured: this one");
+        assert_eq!(settled_need(None, Some(600)), None);
     }
 
     /// 2026-12-22: a `forge test` of binaries already built asked a whole compilation's memory.

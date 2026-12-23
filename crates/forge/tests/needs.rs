@@ -70,6 +70,44 @@ fn an_idle_build_stopped_at_its_ceiling_starts_again_with_the_full_need() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// Stopped at its ceiling, a build doubles its per-job need; the turn that succeeds MEASURES it, and that guess ends.
+/// 2026-12-23: kept forever, it held the coquille on one job. Sabotage: `floor` = the stored need.
+#[test]
+fn a_build_stopped_at_its_ceiling_keeps_the_measure_of_the_turn_that_succeeded() {
+    let (d, lock) = runner_project("settled", "ceiling-exit 12");
+    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 300, whole_mb: 300, inside_mb: 0 });
+    let mark = d.join("hit");
+    std::fs::write(d.join("hit.report"), "process-peak-mb 150\nrebuilt-units 3\n").unwrap();
+    let o = forge(&d, &["eater"], &[(ROLE, &format!("once:{}", mark.display()))]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert!(said(&o).contains("OVER ITS MEMORY CEILING"), "{}", said(&o));
+    let n = forge_os::read_need(project(&lock)).unwrap();
+    assert_eq!(n.per_job_mb, 150, "the measure, never the guess: {n:?}");
+    assert!(n.whole_mb >= 1_200, "the whole keeps its headroom: {n:?}");
+    assert_eq!(forge_os::read_measured_job(project(&lock)), Some(150));
+    // A smaller build afterwards never goes under it.
+    let o = forge(&d, &["eater"], &[(ROLE, "report:process-peak-mb 20;rebuilt-units 1")]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert_eq!(forge_os::read_need(project(&lock)).unwrap().per_job_mb, 150, "{}", said(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// What a build wrote to the runner's RAM disk is kept for the next one, and forgotten when a build is stopped at its
+/// ceiling: the turn after counts the whole disk again. Sabotage: the forgetting removed (`Some(31)` still read).
+#[test]
+fn a_build_keeps_what_it_wrote_to_the_ram_disk_until_one_is_stopped_at_its_ceiling() {
+    let (d, lock) = runner_project("wrote", "ceiling-exit 12");
+    let o = forge(&d, &["eater"], &[(ROLE, "report:process-peak-mb 40;ram-disk-mb 31;ram-disk-free-mb 900;rebuilt-units 2")]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert_eq!(forge_os::read_disk_wrote(project(&lock)), Some(31), "{}", said(&o));
+    let mark = d.join("hit");
+    let o = forge(&d, &["eater"], &[(ROLE, &format!("once:{}", mark.display()))]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert!(said(&o).contains("OVER ITS MEMORY CEILING"), "{}", said(&o));
+    assert_eq!(forge_os::read_disk_wrote(project(&lock)), None, "{}", said(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Two builds of ONE project started together: the second says it waits, then starts when the first ends.
 #[test]
 fn a_second_build_of_a_project_starts_when_the_first_ends() {

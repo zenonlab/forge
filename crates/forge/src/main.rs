@@ -200,7 +200,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
     // Asked the arbiter again once make-room freed memory (see the door's refusal below): once per build.
     let mut readmitted = false;
     // The ceiling this run last failed AT: never asked again at or under it (forge_decide::above_hit).
-    let mut last_hit: Option<u64> = None;
+    let mut last_hit: Option<(u64, u32)> = None;
     let code = loop {
         let mut env: Vec<(&str, String)> = forge_decide::OWNED_ENV.iter().map(|v| (*v, tmp.clone())).collect();
         env.push(("CARGO_TARGET_DIR", target.to_string_lossy().into_owned()));
@@ -239,7 +239,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // ⚠️ The door is asked WITHOUT waiting first: forge's arithmetic and the door's may disagree (the door
         // also counts a WSL VM inside vmmemWSL), and a silent wait there held the place for 18 min behind an
         // idle bench VM (2026-12-07). Refused ⇒ SAID, make-room run while the door still refuses, then wait.
-        adm.ceiling = forge_decide::above_hit(adm.ceiling, last_hit);
+        adm.ceiling = forge_decide::above_hit(adm.ceiling, last_hit, adm.jobs);
         let asked = forge_os::start(&job, adm.ceiling, beside, s.priority, false, adm.jobs, &needs, program, &args, &work, &env, wsl_unit.as_deref());
         let started = match asked {
             // ⚠️ Cores held by builds or work at least as important: WAIT for them (the kernel wakes the door at their
@@ -449,7 +449,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             // The runner's own word counts too (`ceiling-exit`): a WSL build is killed in its scope, out of sight.
             Ok(code) if code != 0 && (hit || s.ceiling_exit == Some(code)) => {
                 let at = guard.ceiling_mb().unwrap_or(adm.ceiling.1);
-                last_hit = Some(at);
+                last_hit = Some((at, adm.jobs));
                 // What its RAM disk took when it was stopped (the runner reports it on its ceiling-exit too): that
                 // part grows the disk, never the jobs (forge_decide::grown_need).
                 let disk_at_hit = std::fs::read_to_string(&report).ok().and_then(|t| forge_decide::parse_report(&t).ok()).and_then(|r| r.ram_disk_mb);
@@ -467,6 +467,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 } else {
                     let grown = forge_decide::grown_need(forge_os::read_need(&s.name), at, adm.jobs, disk_at_hit);
                     forge_os::write_need(&s.name, grown);
+                    forge_os::write_disk_wrote(&s.name, None);
                     let m = format!("OVER ITS MEMORY CEILING: cargo failed at the {at} MB the door gave it; its need is now {} MB, it starts again", grown.whole_mb);
                     say(&m);
                     journal(s, &m);
@@ -498,6 +499,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 let rebuilt = forge_decide::rebuilt_count(&units, reported.rebuilt_units, s.runner.is_some());
                 let measures = if rebuilt == Some(0) { &idle_need } else { &s.name };
                 let known = forge_os::read_need(measures);
+                // A guess made at a ceiling ends here (settled_need); a runner that does not say what it rebuilt proves nothing.
+                let says = rebuilt.is_some();
+                let floor = if says { forge_decide::settled_need(known, forge_os::read_measured_job(measures)) } else { known };
                 // A crowded build counts the others' memory as its own: kept only when nothing is known, PROVISIONAL (next_need).
                 // ⚠️ Only a build that SUCCEEDED measures: a refused or failed one ran a fraction of the work
                 // (measured 06/12/2026: a runner refused at once wrote "4 MB", every core would then be given).
@@ -508,6 +512,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 if code == 0 && s.ram_target {
                     forge_os::record_own_growth(measures, &target, own_before_mb);
                 }
+                if let Some(mb) = forge_decide::disk_written(code, reported) {
+                    forge_os::write_disk_wrote(measures, Some(mb));
+                }
                 // The room its RAM disk has left: the bound of the next build's disk (always the latest, never a maximum).
                 if code == 0
                     && let Some(free) = reported.ram_disk_free_mb
@@ -516,12 +523,15 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                 }
                 if code == 0
                     && let Some(m) = measured
-                    && let Some((need, provisional)) = forge_decide::next_need(known, forge_os::need_is_provisional(measures), m, crowded)
+                    && let Some((need, provisional)) = forge_decide::next_need(floor, forge_os::need_is_provisional(measures), m, crowded)
                 {
                     if Some(need) != known {
                         forge_os::write_need(measures, need);
                     }
                     forge_os::set_need_provisional(measures, provisional);
+                    if let Some(mb) = forge_decide::job_measured(says, provisional, need) {
+                        forge_os::write_measured_job(measures, mb);
+                    }
                 }
                 say(&forge_decide::rebuilt_line(&units, rebuilt, reported.rebuilt_units.is_some()));
                 if code == 0

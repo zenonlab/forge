@@ -317,7 +317,7 @@ pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority:
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        let exe = std::env::current_exe().map_err(|e| format!("REFUSED: forge cannot find itself to guard its build ({e})"))?;
+        let exe = own_exe().map_err(|e| format!("REFUSED: forge cannot find itself to guard its build ({e})"))?;
         let mut g = Command::new(exe);
         g.arg("--guard").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
         let mut guard = g.spawn().map_err(|e| format!("REFUSED: cannot start the guard of the build ({e})"))?;
@@ -464,10 +464,13 @@ pub fn stop_tree(pid: u32) {
     let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
+/// This forge's own file, to start it again: admit's door, never `current_exe()` bare (test `forge_names_itself_only_by_admits_door`).
+pub use admit::own_exe;
+
 /// `admit` next to this forge (the service's copy carries its own), else on the PATH: the door's command, for a lease.
 pub fn admit_program() -> Option<PathBuf> {
     let exe = if cfg!(windows) { "admit.exe" } else { "admit" };
-    let near = std::env::current_exe().ok().and_then(|f| f.parent().map(|d| d.join(exe)));
+    let near = own_exe().ok().and_then(|f| f.parent().map(|d| d.join(exe)));
     near.filter(|p| p.is_file()).or_else(|| std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(exe)).find(|c| c.is_file())))
 }
 
@@ -656,6 +659,26 @@ mod door_guard {
         assert_eq!(starts_through_the_door(&lf.replace('\n', "\r\n")), Ok(()), "a CRLF checkout");
         let sabotaged = lf.replacen("let job = admit::run(&req, program,", "let job = c.spawn(program,", 1);
         assert!(starts_through_the_door(&sabotaged).is_err(), "the guard missed a build spawned outside the door");
+    }
+
+    /// A forge replaced while it runs is « <path> (deleted) » for the Linux kernel: `own_exe` finds the file now there.
+    /// The tests' own `current_exe()` always ends by `unwrap`/`expect`; shipped code never does.
+    #[test]
+    fn forge_names_itself_only_by_admits_door() {
+        let shipped = [
+            include_str!("lib.rs"),
+            include_str!("unix.rs"),
+            include_str!("win.rs"),
+            include_str!("../../forge/src/main.rs"),
+            include_str!("../../forge/src/evict.rs"),
+            include_str!("../../forge/src/project.rs"),
+            include_str!("../../forge/src/install.rs"),
+            include_str!("../../forge/src/arbiter.rs"),
+        ];
+        let call = concat!("env::current_", "exe()");
+        let bare = |src: &str| src.lines().any(|l| l.contains(call) && !l.contains(&format!("{call}.unwrap(")) && !l.contains(&format!("{call}.expect(")));
+        assert!(!shipped.iter().any(|s| bare(s)), "use forge_os::own_exe");
+        assert!(bare(&format!("let me = std::{call}?;")), "the guard is blind");
     }
 
     fn starts_through_the_door(src: &str) -> Result<(), String> {

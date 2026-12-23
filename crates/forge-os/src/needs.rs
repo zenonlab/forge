@@ -65,11 +65,26 @@ pub fn write_disk_free(project: &str, free_mb: u64) {
     write_shared(&need_file(&format!("{project}.free")), &format!("{free_mb}\n"));
 }
 
+/// What the last successful build of a project wrote to its in-ceiling RAM disk (runner's `ram-disk-mb`): the LATEST value,
+/// the size the next build most likely writes (`forge_decide::disk_ahead`). `None` = forgotten: a build was stopped at
+/// its ceiling, the whole disk is counted again until one succeeds.
+pub fn read_disk_wrote(project: &str) -> Option<u64> {
+    std::fs::read_to_string(need_file(&format!("{project}.wrote"))).ok()?.trim().parse().ok()
+}
+
+pub fn write_disk_wrote(project: &str, wrote_mb: Option<u64>) {
+    let f = need_file(&format!("{project}.wrote"));
+    match wrote_mb {
+        Some(mb) => write_shared(&f, &format!("{mb}\n")),
+        None => drop(std::fs::remove_file(f)),
+    }
+}
+
 /// The need a build of `project` asks the door NOW: none while it is provisional (measured crowded: alone, as
 /// unmeasured), else the stored need, its RAM disk bounded by the room that disk has left (`forge_decide::admitted_need`). ⚠️ Every ADMISSION reads this; the stored need (read_need) is
 /// only for measuring and growing it, never lowered by the bound.
 pub fn need_now(project: &str) -> Option<forge_decide::Need> {
-    forge_decide::admitted_need(read_need(project), need_is_provisional(project), read_disk_free(project))
+    forge_decide::admitted_need(read_need(project), need_is_provisional(project), forge_decide::disk_ahead(read_disk_free(project), read_disk_wrote(project)))
 }
 
 /// A project's need on THIS machine, as its last lone build left it: "<per job MB> <whole build MB> <in-ceiling RAM disk MB>".
@@ -86,6 +101,16 @@ pub fn read_need(project: &str) -> Option<forge_decide::Need> {
 
 pub fn write_need(project: &str, need: forge_decide::Need) {
     write_shared(&need_file(project), &format!("{} {} {}\n", need.per_job_mb, need.whole_mb, need.inside_mb));
+}
+
+/// The biggest job a successful lone build of `project` ever MEASURED (MB), beside its need: what a guess made at a
+/// ceiling falls back to (`forge_decide::settled_need`). Never written from a guess.
+pub fn read_measured_job(project: &str) -> Option<u64> {
+    std::fs::read_to_string(need_file(&format!("{project}.job"))).ok()?.trim().parse().ok()
+}
+
+pub fn write_measured_job(project: &str, job_mb: u64) {
+    write_shared(&need_file(&format!("{project}.job")), &format!("{job_mb}\n"));
 }
 
 /// The name a project's IDLE need is stored under: what a build with nothing to recompile takes
