@@ -31,6 +31,12 @@ jobs:
       - run: cargo test --workspace --locked -q
         env:
           RUSTFLAGS: -D warnings
+      # As ROOT on Ubuntu, whose `kill` program reads a group as every process of the machine (2026-12-23): the fault
+      # ends this throwaway runner, so the job cannot be green with it.
+      - if: runner.os == 'Linux'
+        run: sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test -p forge --test tree --locked -q
+        env:
+          RUSTFLAGS: -D warnings
   # The cargo wrapper on NATIVE Linux (no WSL, no Windows mutex): the distribution's cargo wrapped by
   # tools/cargo-lock.sh, forge's flock as the machine lock, proven held while a cargo runs, freed on kill -9,
   # and shared between root and the runner's user (tools/cargo-lock-test.sh).

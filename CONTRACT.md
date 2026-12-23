@@ -281,3 +281,9 @@ changing its clause in the same commit.
   contributor without `stack` still commits there; everywhere else no `stack` on PATH is a refusal. `stack check` takes
   either form. Tests: `the_stack_line_never_sits_below_an_exec`,
   `a_public_repository_pushed_by_its_owner_never_names_the_publisher`.
+- F30. A build's tree is ended by the kernel's own call, never by the `kill` program (2026-12-23). The guard of a build
+  that ended green ends its process group, so that nothing the build started outlives it; it did so with
+  `kill -KILL -<group>`, which the `kill` of Ubuntu 24.04 (procps 4.0.4) reads as `-1`: as root, every process of the
+  machine. One door, `admit::end_group` / `admit::end_one`, whose target is never 0, 1, -1 nor a number too big for a
+  pid. Tests: `a_green_build_ends_what_it_left_behind_without_the_kill_program` (the real binary with another `kill`
+  first on PATH; the CI plays it again as root on Ubuntu); shared gate `group-kill` (assay C21).

@@ -487,7 +487,7 @@ pub fn hand_down(vars: &[(&'static str, String)]) -> Vec<(&'static str, String)>
 /// `pid` is the child `start` returned (its process group on Unix: the whole group goes).
 pub fn stop_tree(pid: u32) {
     #[cfg(unix)]
-    let _ = Command::new("kill").arg("-KILL").arg(format!("-{pid}")).stdin(Stdio::null()).status();
+    admit::end_group(pid);
     #[cfg(windows)]
     let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
@@ -597,7 +597,7 @@ fn pids_named(rows: impl IntoIterator<Item = (String, u32)>, name: &str) -> Vec<
 /// Ends one process (never its tree, never a group): a lease keeper whose lease is replaced.
 pub fn end_process(pid: u32) {
     #[cfg(unix)]
-    let _ = Command::new("kill").arg("-KILL").arg(pid.to_string()).stdin(Stdio::null()).stderr(Stdio::null()).status();
+    admit::end_one(pid);
     #[cfg(windows)]
     let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
