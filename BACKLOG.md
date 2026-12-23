@@ -99,11 +99,10 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       door's lock (`min_mb`); a build that fails AT its ceiling grows its need and starts again (seen red on a
       sabotage); a door refusal is exit 4 « REFUSED by the memory door » (tested). Cost: +47 KB, a no-op build
       0.19 s end to end (06/12).
-- [ ] This PC's machine file (`%ProgramData%\admit\machine.conf`): reserves for what grows outside the door
-      (RamDyn.exe = R: size, vmmemWSL = WSL cap). OPERATOR DECISION: with R: 12 GB + WSL 10 GB + floor 3 GB
-      the addition refuses every build on ~14 GB of commit left: R: or the WSL cap must shrink first.
-- [ ] Plugged next, each with a guard red on a heavy launch outside the door: the coquille's bench VM, the
-      local AI's renders and servers (Nekora), the Node frameworks' heavy steps.
+- [ ] FINISH LINE (operator, 23/12): no out of memory from the Rust ecosystem, the hardware fully used, one common door;
+      then the OS on 2, 4, 8 and 16 GB and several core counts, in VMs. Done when the lines below that name it are.
+- [ ] NOT a priority (operator, 23/12; the Rust ecosystem first): the Node frameworks' heavy steps go through the door,
+      with a guard red on a heavy launch outside it. The bench VM and the local AI already do.
 - [ ] forge-os keeps its own job-object FFI (forge's kill-on-close job): move it into admit (one FFI).
 - [x] (DONE 23/12: rebuilt from this tree and installed) WSL's `/usr/local/bin/stack` (Linux build) predates the first-publication fix (7920212): rebuild it
       in WSL (publication runs from Windows, so nothing uses the gap today).
@@ -163,9 +162,12 @@ added the maxima. Watching cannot prove anything (a build commits GBs between tw
       value; a trigger would wake forge on a number that has not moved. admit's sentinel holds the PSI trigger.
 - [x] Cores lent to a running build (CONTRACT F28): one that came back with 1 job, or started beside a VM, gets the
       cores the others leave, within the memory it already has.
-- [ ] The same through a WSL runner started from Windows (the coquille): forge would write the job count for the
-      runner to hold a fifo in the distro.
-- [ ] A loan stops at the ceiling the door gave: a build that gave way and came back small may stay short of memory for
+- [x] The same through a WSL runner started from Windows (the coquille, `forge --linux`): the runner holds the tokens in
+      its own fifo, told their number on its standard input.
+- [x] The directories of `forge --linux` (`/dev/shm/<name>-linux`) are leased to the memory door, given back when a
+      request waits (measured 2026-12-23: 1,063 MB of three projects held there, no lease; the door sees less room, never
+      why).
+- [x] (2026-12-23, `Hold::grow`) A loan stops at the ceiling the door gave: a build that gave way and came back small may stay short of memory for
       it. Needs the door to raise a running job's kernel limit (admit).
 - [ ] A project names the door jobs its build NEEDS (`needs` key, passed as admit's `Request::needs`), so a build
       waiting for room never releases its own lease (2026-12-18: arch-config's build zone, a lease since that day,

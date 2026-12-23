@@ -85,10 +85,13 @@ struct ExtendedLimit {
 
 const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+/// A child may leave the job, and ONLY one started with `CREATE_BREAKAWAY_FROM_JOB` does (`start_outliving`). NE PAS
+/// retirer (2026-12-23: the keeper of a memory lease died with the forge that declared it, 733 MB under no lease).
+const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0800;
 
 /// Puts THIS process in a new job that kills every process in it when its last handle closes. The handle
 /// is kept for the process's whole life ON PURPOSE (never closed): it closes when forge dies, however it
-/// dies, and the kernel then ends every descendant (they inherit the job). Once per process.
+/// dies, and the kernel then ends every descendant (they inherit the job), but those `start_outliving` started. Once per process.
 pub fn kill_tree_with_me() -> Result<(), String> {
     JOB.get_or_init(|| {
         // SAFETY: null attributes and name are documented as allowed; `info` is a local that outlives the
@@ -99,7 +102,7 @@ pub fn kill_tree_with_me() -> Result<(), String> {
                 return Err(format!("REFUSED: no job object to bind the build to forge ({})", std::io::Error::last_os_error()));
             }
             let mut info = ExtendedLimit::default();
-            info.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            info.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
             let size = std::mem::size_of::<ExtendedLimit>() as u32;
             if SetInformationJobObject(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, (&info as *const ExtendedLimit).cast(), size) == 0
                 || AssignProcessToJobObject(job, GetCurrentProcess()) == 0
@@ -365,6 +368,30 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         super::watch_end(lasting, None, move || tx.send(()).expect("send"));
         rx.recv_timeout(Duration::from_secs(5)).expect("the program outlived the process that started it");
+    }
+
+    /// The one exception: what `start_outliving` starts (a lease's keeper) stays when the bound process ends. Asked
+    /// 500 ms after that end: the kernel ends a job's processes as its last handle closes.
+    #[test]
+    fn what_must_outlive_a_bound_process_does() {
+        const ROLE: &str = "FORGE_OS_TEST_OUTLIVED";
+        if let Ok(note) = std::env::var(ROLE) {
+            super::kill_tree_with_me().expect("the job is refused");
+            let words = ["waitfor", "/t", "30", &format!("forgeoutlives{}", std::process::id())].map(String::from);
+            std::fs::write(note, crate::start_outliving(&words, "unused").expect("waitfor").to_string()).expect("note");
+            std::process::exit(0);
+        }
+        let note = std::env::temp_dir().join(format!("forge-os-outlived-{}", std::process::id()));
+        let me = std::env::current_exe().expect("this test");
+        let o = Command::new(me).args(["--exact", "win::tests::what_must_outlive_a_bound_process_does"]).env(ROLE, &note).output().expect("this test, bound");
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
+        let keeper: u32 = std::fs::read_to_string(&note).expect("it never started its program").parse().expect("a number");
+        let _ = std::fs::remove_file(&note);
+        let (tx, rx) = mpsc::channel();
+        super::watch_end(keeper, None, move || tx.send(()).expect("send"));
+        let ended = rx.recv_timeout(Duration::from_millis(500)).is_ok();
+        crate::end_process(keeper);
+        assert!(!ended, "the keeper ended with the process that started it");
     }
 
     /// The kernel names our child's parent, and its end is seen when it ends, not before (07/12/2026: forge

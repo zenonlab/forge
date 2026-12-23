@@ -36,6 +36,9 @@ changing its clause in the same commit.
   more than its own RAM disk, and a disk cut to the room left there is never taken off it (2026-12-23: a guessed disk
   bigger than the whole gave twelve jobs the memory of one). Test:
   `forge-decide::every_job_is_given_the_memory_one_job_was_measured_to_take`.
+  A build near its ceiling is given the room nobody holds WHILE it compiles (admit's `Hold::grow`, asked at each turn of
+  its watch, 2026-12-23): it is stopped at its ceiling only when the memory is really taken, or when it takes it faster
+  than a turn. Test: `needs::a_build_near_its_ceiling_is_given_more_while_it_compiles`.
   A build STARVED under its ceiling (file pages dropped and read again, almost no CPU) is not killed by the kernel: a
   runner that alone sees its scope MUST end it with `ceiling-exit`, so it starts again with more room; on native
   Linux F2c reads it from PSI.
@@ -278,8 +281,11 @@ changing its clause in the same commit.
   Never more jobs than the ceiling ALREADY given holds at the measured need: no memory is asked for a loan. Nothing lent
   when unmeasured, under memory pressure, or once this run failed at its ceiling. Taken back as cargo returns its tokens,
   and cargo keeps one while it has work ready: a loan ends late, no compiler is ever stopped for it, the kernel's weight
-  by rank serves the more important job meanwhile. Not served: a WSL runner started from Windows (the semaphore does not
-  cross). Tests: `idle_cores_are_lent_and_what_the_door_gave_is_never_taken_back`,
+  by rank serves the more important job meanwhile. A WSL runner started from Windows holds the tokens itself, the
+  semaphore does not cross (`forge_decide::far_runner`: its command starts through `bash -s --`, `far-jobs.sh` on its
+  standard input, then one count a line: a pipe, nothing looked at); a runner whose command cannot be found in its words
+  keeps cargo's fixed jobs. Tests: `a_far_build_starts_through_the_shell_that_holds_its_tokens`,
+  `a_far_runner_reads_its_script_then_one_count_a_line`, `a_far_build_holds_what_was_last_said_and_its_end_is_its_own`, `idle_cores_are_lent_and_what_the_door_gave_is_never_taken_back`,
   `a_loan_never_passes_the_memory_the_door_gave`, `jobs_are_added_at_once_and_taken_back_as_cargo_returns_them`,
   `lend::a_running_build_gets_the_cores_a_finished_job_leaves` (the real cargo).
 - F29. The stack's hook line runs, and says nothing it should not (2026-12-23). A line that starts with `exec` replaces the
@@ -299,12 +305,18 @@ changing its clause in the same commit.
   refused), then plays for each the first step it owes, in one order: move, prove, mutate, publish, install
   (`next_step`); facts are measured again after each, a step that changed nothing is refused (`step_to_play`). A move that
   fails puts the project back; uncommitted work is never touched; work of its own is never published under a written
-  message (`pure_move`). Tests: `a_project_owes_its_steps_in_one_order_and_none_is_skipped`,
+  message (`pure_move`). A project is carried by one release at a time (kernel lock in its `.git`): two at once put back
+  each other's pins, the second is refused by name
+  (`a_second_release_of_a_project_is_refused_while_the_first_is_at_work`). Tests: `a_project_owes_its_steps_in_one_order_and_none_is_skipped`,
   `a_release_moves_and_commits_a_user_then_stops_at_the_proof_it_cannot_have` (real repositories, real cargo).
 - F32. A project's Linux build is forge's, never a conf and a script copied in each repository (2026-12-23: three copies).
   First argument `--linux`: the same project, named `<name>-linux` (its own need, lock and directory), its cargo run by
   this machine's `linux` command into `/dev/shm/<name>-linux`. `--linux --install <binary> <folder>` copies the release
   binary there through the same command, refused when a source is newer than the last whole release build. A project whose
-  runner already goes through `{linux}` is refused. Tests:
+  runner already goes through `{linux}` is refused. Between two builds its directory is a lease of the memory door
+  (`<name>-linux build directory`, declared after each build when its size moved): a waiting request gives it back, never
+  under a running build (it `needs` it). Its keeper outlives forge: on Windows forge's job lets out the one child that asks
+  (`start_outliving`), a build never (2026-12-23: the lease died with the forge that declared it). Tests:
+  `what_must_outlive_a_bound_process_does`,
   `a_linux_build_is_the_same_project_through_this_machines_linux`,
   `a_linux_binary_is_installed_through_the_machines_linux_never_older_than_its_sources`.

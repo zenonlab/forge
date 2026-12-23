@@ -65,6 +65,15 @@ pub fn write_release_seen(project: &str, newest_ms: u128) {
     write_shared(&need_file(&format!("{project}.release")), &format!("{newest_ms}\n"));
 }
 
+/// The MB of a project's directory lease (`forge_config::linux_lease`), trusted only while the door shows it alive.
+pub fn read_leased(project: &str) -> Option<u64> {
+    std::fs::read_to_string(need_file(&format!("{project}.leased"))).ok()?.trim().parse().ok()
+}
+
+pub fn write_leased(project: &str, mb: u64) {
+    write_shared(&need_file(&format!("{project}.leased")), &format!("{mb}\n"));
+}
+
 /// The room a project's in-ceiling RAM disk had left after its last successful build (runner's
 /// `ram-disk-free-mb`), kept beside its need. The LATEST value, never a maximum: it is a bound, not a need.
 pub fn read_disk_free(project: &str) -> Option<u64> {

@@ -161,7 +161,7 @@ pub(crate) fn lease_build_dirs(root: &Path) -> i32 {
     let idle_mb: u64 = names.iter().map(|n| forge_os::tree_bytes(&root.join(n), &|_| false)).sum::<u64>() / (1024 * 1024);
     let live = forge_os::door_pids(forge_decide::BUILD_DIRS_LEASE);
     let state = root.join(LEASE_FILE);
-    let held = if live.is_empty() { None } else { std::fs::read_to_string(&state).ok().and_then(|t| t.trim().parse::<u64>().ok()).or(Some(0)) };
+    let held = forge_decide::held_lease(&live, std::fs::read_to_string(&state).ok().and_then(|t| forge_decide::first_number(&t)));
     let step = forge_decide::lease_step(held, idle_mb);
     if step == forge_decide::LeaseStep::Keep {
         return 0;
@@ -174,20 +174,12 @@ pub(crate) fn lease_build_dirs(root: &Path) -> i32 {
         say("idle build directories: nothing left to lease, lease ended");
         return 0;
     };
-    let Some(admit) = forge_os::admit_program() else {
-        say("REFUSED: admit is neither next to forge nor on the PATH: the idle build directories are not leased to the memory door");
-        return REFUSED;
-    };
     let Ok(me) = forge_os::own_exe() else {
         say("REFUSED: cannot find forge itself for the lease's release");
         return REFUSED;
     };
-    let words: Vec<String> = [admit.to_string_lossy().as_ref(), "hold", "--name", forge_decide::BUILD_DIRS_LEASE, "--mb", &mb.to_string(), "--stops-when-idle", "--", me.to_string_lossy().as_ref(), "--evict-idle", "all"]
-        .iter()
-        .map(|w| w.to_string())
-        .collect();
-    match forge_os::start_outliving(&words, "forge-build-dirs-lease") {
-        Ok(_) => {
+    match lease(forge_decide::BUILD_DIRS_LEASE, mb, &[me.to_string_lossy().into_owned(), "--evict-idle".into(), "all".into()], "forge-build-dirs-lease") {
+        Ok(()) => {
             let _ = std::fs::write(&state, mb.to_string());
             say(&format!("idle build directories leased to the memory door: {mb} MB"));
             0
@@ -195,6 +187,37 @@ pub(crate) fn lease_build_dirs(root: &Path) -> i32 {
         Err(e) => {
             say(&format!("REFUSED: lease of the idle build directories not started: {e}"));
             REFUSED
+        }
+    }
+}
+
+/// Declares `mb` held under `name` to the memory door until a waiting request makes it run `release`.
+fn lease(name: &str, mb: u64, release: &[String], unit: &str) -> Result<(), String> {
+    let admit = forge_os::admit_program().ok_or("admit is neither next to forge nor on the PATH")?;
+    let mut words: Vec<String> = [admit.to_string_lossy().as_ref(), "hold", "--name", name, "--mb", &mb.to_string(), "--stops-when-idle", "--"].map(String::from).to_vec();
+    words.extend_from_slice(release);
+    forge_os::start_outliving(&words, unit).map(|_| ())
+}
+
+/// After each `forge --linux` build, green or not: what its directory holds is memory of the other system, invisible to
+/// `lease_build_dirs` (2026-12-23: 1,063 MB of three projects, under no lease). Never the build's verdict: said only.
+pub(crate) fn lease_linux_dir(s: &Settings) {
+    let Some((size, release)) = forge_config::linux_dir(s.runner.as_deref().unwrap_or_default(), &s.name) else { return };
+    let mb = forge_os::said(&size).and_then(|t| forge_decide::first_number(&t)).unwrap_or(0);
+    let name = forge_config::linux_lease(&s.name);
+    let live = forge_os::door_pids(&name);
+    let declare = match forge_decide::lease_step(forge_decide::held_lease(&live, forge_os::read_leased(&s.name)), mb) {
+        forge_decide::LeaseStep::Keep => return,
+        forge_decide::LeaseStep::End => None,
+        forge_decide::LeaseStep::Declare(mb) => Some(mb),
+    };
+    for pid in live {
+        forge_os::end_process(pid);
+    }
+    if let Some(mb) = declare {
+        match lease(&name, mb, &release, &format!("{}-lease", s.name)) {
+            Ok(()) => forge_os::write_leased(&s.name, mb),
+            Err(e) => say(&format!("the {mb} MB of its directory are under no lease of the memory door: {e}")),
         }
     }
 }

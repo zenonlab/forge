@@ -101,7 +101,8 @@ pub(crate) fn load(args: &mut Vec<String>) -> Result<(PathBuf, Settings), String
         }
     };
     let mut text = std::fs::read_to_string(&conf).map_err(|e| format!("REFUSED: {} unreadable ({e})", conf.display()))?;
-    if args.first().is_some_and(|a| a == LINUX_FLAG) {
+    let linux = args.first().is_some_and(|a| a == LINUX_FLAG);
+    if linux {
         args.remove(0);
         text = forge_config::linux_project(&text)?;
     }
@@ -119,12 +120,16 @@ pub(crate) fn load(args: &mut Vec<String>) -> Result<(PathBuf, Settings), String
     // (forge_config::worktree_name says why). The env name, when set, wins as for every key.
     let git_entry = |a: &Path| { let g = a.join(".git"); g.exists().then(|| g.is_file()) };
     let linked = conf.parent().and_then(|d| forge_config::linked_worktree(d, &git_entry));
-    let s = match forge_config::checkout_name(&s.name, linked.as_deref(), std::env::var("FORGE_NAME").ok().as_deref()) {
+    let mut s = match forge_config::checkout_name(&s.name, linked.as_deref(), std::env::var("FORGE_NAME").ok().as_deref()) {
         Some(own) => {
             forge_config::parse_named(&text, &machine, &|k| std::env::var(k).ok(), &own).map_err(tell)?
         }
         None => s,
     };
+    if linux {
+        // Its own directory, declared after each build: never given back under it.
+        s.needs.push(forge_config::linux_lease(&s.name));
+    }
     Ok((conf, s))
 }
 

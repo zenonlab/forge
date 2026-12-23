@@ -121,3 +121,22 @@ fn a_release_never_touches_a_project_with_uncommitted_work() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("user holds uncommitted changes"));
     assert_eq!(after, (before, "// mine\n".to_string()));
 }
+
+#[test]
+fn a_second_release_of_a_project_is_refused_while_the_first_is_at_work() {
+    let (top, new) = fleet("twice");
+    let user = top.join("work/user");
+    let first = std::fs::File::create(user.join(".git/stack-release.lock")).unwrap();
+    first.lock().unwrap();
+    let refused = release(&top, &["none.txt"]);
+    let untouched = std::fs::read_to_string(user.join("Cargo.lock")).unwrap();
+    drop(first);
+    let after = release(&top, &["none.txt"]);
+    let moved = std::fs::read_to_string(user.join("Cargo.lock")).unwrap();
+    let _ = std::fs::remove_dir_all(&top);
+    let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert_eq!(refused.status.code(), Some(1), "{said}");
+    assert!(said.contains("another `stack release` is at work on user"), "{said}");
+    assert!(!untouched.contains(&format!("#{new}")), "the first one's project is left alone");
+    assert!(moved.contains(&format!("#{new}")), "{}", String::from_utf8_lossy(&after.stderr));
+}

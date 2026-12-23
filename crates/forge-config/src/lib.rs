@@ -203,6 +203,20 @@ pub fn linux_install(runner: &[String], name: &str, binary: &str, folder: &str) 
     Ok(words)
 }
 
+/// The door lease that declares the directory of a `forge --linux` build between two builds: memory (`/dev/shm`) this
+/// system's own eviction never sees. The build `needs` it: never given back under a running build.
+pub fn linux_lease(name: &str) -> String {
+    format!("{name} build directory")
+}
+
+/// (what says the size of that directory, what gives it back), through the same runner; `None` = not a Linux runner.
+/// `du` answers « <MB> <path> »; `rm` takes the whole directory: cargo makes it again.
+pub fn linux_dir(runner: &[String], name: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let through = runner.iter().position(|w| w == "env")?;
+    let with = |tail: &[&str]| runner[..through].iter().cloned().chain(tail.iter().map(|w| w.to_string())).chain([linux_target(name)]).collect::<Vec<_>>();
+    Some((with(&["du", "-sm"]), with(&["rm", "-rf"])))
+}
+
 /// Words of one command; an empty command is refused by name.
 fn words(key: &str, v: &str) -> Result<Vec<String>, String> {
     let w: Vec<String> = v.split_whitespace().map(String::from).collect();
@@ -508,6 +522,11 @@ mod tests {
         assert_eq!(linux_install(&runner, "a", "app", "release").unwrap().last().unwrap(), "release/app");
         assert!(linux_install(&runner, "a", "app", &format!("{}:/Git/usr/bin", 'D')).unwrap_err().contains("//usr/local/bin"));
         assert!(linux_install(&["cargo".into()], "a", "app", "/bin").is_err());
+        let (size, back) = linux_dir(&runner, "app-linux").unwrap();
+        assert_eq!(size.join(" "), "wsl -d arch -- du -sm /dev/shm/app-linux");
+        assert_eq!(back.join(" "), "wsl -d arch -- rm -rf /dev/shm/app-linux");
+        assert_eq!(linux_dir(&["cargo".into()], "app"), None);
+        assert_eq!(linux_lease("app-linux"), "app-linux build directory");
         let here = parse(&text, &machine("none"), &no_env).unwrap().runner.unwrap();
         assert_eq!(here[0], "env", "on Linux itself: directly");
         assert!(linux_project("name p\nworkdir .\nrunner {linux} sh b.sh\n").unwrap_err().contains("already builds on Linux"));

@@ -98,6 +98,12 @@ pub enum LeaseStep {
     End,
 }
 
+/// What a lease holds now: its keepers in the door's ledger say it lives, `declared` how much it was declared for (a size
+/// nobody noted counts 0: it is declared again). A size whose keeper is gone is under no lease.
+pub fn held_lease(keepers: &[u32], declared: Option<u64>) -> Option<u64> {
+    keepers.first().map(|_| declared.unwrap_or(0))
+}
+
 pub fn lease_step(held: Option<u64>, idle_mb: u64) -> LeaseStep {
     match held {
         _ if idle_mb < LEASE_MIN_MB => {
@@ -110,6 +116,11 @@ pub fn lease_step(held: Option<u64>, idle_mb: u64) -> LeaseStep {
         Some(mb) if mb.abs_diff(idle_mb) < (mb / 4).max(256) => LeaseStep::Keep,
         _ => LeaseStep::Declare(idle_mb),
     }
+}
+
+/// The number a tool's answer starts with (`du -sm`: « 729 <path> »); `None` = it said no number.
+pub fn first_number(text: &str) -> Option<u64> {
+    text.split_whitespace().next()?.parse().ok()
 }
 
 /// FNV-1a 64 over every part (with a separator, so ["ab","c"] differs from ["a","bc"]), in hex.
@@ -367,6 +378,11 @@ mod lease_tests {
         assert_eq!(lease_step(Some(3900), 10), LeaseStep::End, "nothing idle left, the lease kept");
         assert_eq!(lease_step(None, 63), LeaseStep::Keep, "a lease for nothing");
         assert_eq!(lease_step(None, 64), LeaseStep::Declare(64));
+        assert_eq!(held_lease(&[7], Some(3900)), Some(3900));
+        assert_eq!(held_lease(&[7], None), Some(0), "alive, its size lost: declared again");
+        assert_eq!(held_lease(&[], Some(3900)), None, "its keeper is gone: under no lease, whatever was noted");
+        assert_eq!(first_number("729\t/dev/shm/app\n"), Some(729));
+        assert_eq!((first_number(""), first_number("du: no")), (None, None));
     }
 }
 

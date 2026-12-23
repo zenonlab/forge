@@ -26,10 +26,10 @@ mod unix;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win;
-pub use ended::{ended, run};
+pub use ended::{ended, run, said};
 pub use needs::*;
 pub use places::*;
-pub use tokens::{JOBSERVER_VAR, Tokens};
+pub use tokens::{FarTokens, JOBSERVER_VAR, Tokens};
 pub use trees::*;
 pub use forge_decide::Reading;
 
@@ -372,6 +372,10 @@ pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority:
         let req = admit::Request { windows_creation_flags: CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS, wsl_unit, ..req };
         let job = admit::run(&req, program, |c| {
             c.args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v)));
+            // A runner that holds the build's tokens is told their number there (`FarTokens`).
+            if forge_decide::holds_its_tokens(args) {
+                c.stdin(Stdio::piped());
+            }
         })
         .map_err(refused)?;
         let (child, hold) = job.into_parts();
@@ -389,6 +393,12 @@ impl TreeGuard {
     /// The memory ceiling the door gave the build (MB).
     pub fn ceiling_mb(&self) -> Option<u64> {
         self.hold.as_ref().map(admit::Hold::max_mb)
+    }
+
+    /// Near its ceiling, the build takes the room nobody holds (admit's `Hold::grow`): the new ceiling (MB). Its size is a
+    /// MEASURE of past builds, and this one may need more: stopped there, everything it was compiling is lost.
+    pub fn grow(&self) -> Option<u64> {
+        self.hold.as_ref().and_then(|h| h.grow(None))
     }
 
     /// The build reached its memory ceiling (the kernel refused or reclaimed at it), as the door reads it:

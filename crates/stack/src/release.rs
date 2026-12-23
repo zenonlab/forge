@@ -50,6 +50,19 @@ fn public_main(root: &Path, url: &str) -> Option<String> {
     git(root, &["rev-parse", "FETCH_HEAD"])
 }
 
+/// `m` for this release alone, until the value is dropped or this program dies (kernel lock). Two releases at once
+/// put back each other's pins and replaced each other's proof (paid 2026-12-23): the second is refused by name.
+fn alone(m: &Met) -> Result<std::fs::File, String> {
+    let path = m.root.join(".git").join("stack-release.lock");
+    let refused = |e: std::io::Error| format!("REFUSED: {}: {e}", path.display());
+    let f = std::fs::File::options().create(true).truncate(false).write(true).open(&path).map_err(refused)?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!("REFUSED: another `stack release` is at work on {}; it does everything this one would", m.name)),
+        Err(std::fs::TryLockError::Error(e)) => Err(refused(e)),
+    }
+}
+
 impl Release {
     /// The crates of `m` that a released project publishes.
     fn pins(&self, m: &Met) -> Vec<String> {
@@ -152,6 +165,7 @@ impl Release {
 
     /// Everything `m` still owes, one step at a time, its facts measured again after each.
     fn carry(&self, m: &Met, first: bool) -> Result<(), String> {
+        let _alone = alone(m)?;
         stack_plan::all_committed(git(&m.root, &["status", "--porcelain"]).as_deref(), &format!("{} holds uncommitted changes: commit them, then run the same command", m.name))?;
         let mut played = Vec::new();
         while let Some(step) = stack_plan::step_to_play(&self.facts(m)?, &played).map_err(|e| format!("{}: {e}", m.name))? {

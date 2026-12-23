@@ -26,9 +26,24 @@ pub fn run(words: &[String], dir: &Path) -> Result<i32, String> {
     status.map(|s| ended(program, Ok(s))).map_err(|e| format!("cannot start {program} ({e})"))
 }
 
+/// What a command printed, when it ended well; `None` = it did not run, or failed.
+pub fn said(words: &[String]) -> Option<String> {
+    let (program, args) = words.split_first()?;
+    let out = Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_that_failed_said_nothing() {
+        let shell = |line: &str| if cfg!(windows) { ["cmd", "/d", "/c", line] } else { ["env", "sh", "-c", line] }.map(String::from);
+        assert_eq!(said(&shell("echo 729 x")).unwrap().trim_end(), "729 x");
+        assert_eq!(said(&shell("echo 729 x&& exit 3")), None);
+        assert_eq!(said(&["no-such-program-of-forge".into()]), None);
+    }
 
     fn played(line: &str) -> Result<i32, String> {
         let shell = if cfg!(windows) { ["cmd", "/d", "/c", line] } else { ["env", "sh", "-c", line] };

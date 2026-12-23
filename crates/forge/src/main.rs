@@ -17,7 +17,7 @@ mod lend;
 mod project;
 
 use arbiter::{Admitted, admission, door_wait, hold_directory, say_short_grant};
-use evict::{evict_idle, evict_until_clear, floors, idle, make_room, make_room_while};
+use evict::{evict_idle, evict_until_clear, floors, idle, lease_linux_dir, make_room, make_room_while};
 use forge_config::Settings;
 use forge_decide::{CUT, Floors, Idle, OVER_BUDGET, OVER_CEILING, REFUSED, STAMP, CACHE_MARK};
 use install::{door_is_set, fill_machine_file, install, install_linux};
@@ -180,7 +180,11 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
     }
     let tmp = temp.to_string_lossy().into_owned();
     let report = temp.join("forge-report");
-    let (program, args): (&str, Vec<String>) = match &s.runner {
+    // A WSL runner's build lives in a scope the door reads (forge_decide::wsl_scope): counted once, never twice.
+    let wsl = if cfg!(windows) { s.runner.as_deref().and_then(|r| forge_decide::wsl_scope(r, std::process::id())) } else { None };
+    // The same runner holds the build's tokens itself: this system's mean nothing there.
+    let (runner, tokens_at) = forge_decide::runner_and_tokens(s.runner.as_deref(), wsl.is_some());
+    let (program, args): (&str, Vec<String>) = match &runner {
         Some(r) => (r[0].as_str(), r[1..].iter().chain(cargo_args).cloned().collect()),
         // 🛑 forge's temp handed to cargo ON ITS COMMAND LINE, never only by the environment: a user cargo config
         // `[env]` with force = true beat it in silence (17/12/2026, forge_decide::with_owned_env). A runner builds
@@ -193,8 +197,6 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             }),
         ),
     };
-    // A WSL runner's build lives in a scope the door reads (forge_decide::wsl_scope): counted once, never twice.
-    let wsl = if cfg!(windows) { s.runner.as_deref().and_then(|r| forge_decide::wsl_scope(r, std::process::id())) } else { None };
     let wsl_unit = wsl.as_ref().map(|(d, u)| format!("{d}/{u}.scope"));
     let budget = Duration::from_secs(s.budget_s);
     // The door of a cargo outside forge (forge_decide::cargo_door) is lifted for this build, and only that door: a
@@ -231,7 +233,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             down.push((forge_os::WSL_SCOPE_VAR, unit.clone()));
         }
         env.extend(forge_os::hand_down(&down));
-        let mut lending = lend::Lending::new(&temp, wsl.is_some());
+        let mut lending = lend::Lending::new(&temp, tokens_at);
         env.extend(lending.env());
         if !adm.alone || adm.jobs < u32::try_from(forge_os::places()).unwrap_or(u32::MAX) {
             say(&format!("{} job(s), beside {} build(s)", adm.jobs, forge_os::building(forge_os::running(&s.lock, Some(adm.place.index))).len()));
@@ -330,7 +332,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         // ⚠️ Once STARTED, never before: the door may make this build wait, then give it more or fewer jobs.
         let granted = guard.cores().unwrap_or(adm.jobs);
         say_short_grant(granted, &need_of);
-        lending.started(granted);
+        lending.started(granted, child.stdin.take());
         // The KERNEL says when cargo ends (a waiting thread), never a polling loop: the main thread only wakes
         // once a second to judge the floors, the pressure and the budget (the only legitimate timer: running
         // vs stuck cannot be decided).
@@ -382,6 +384,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             last_turn = Instant::now();
             // Linux reads the hit only while the scope lives: asked every watch turn (Windows keeps it).
             hit |= guard.hit_ceiling();
+            if let Some(mb) = guard.grow() {
+                eprintln!("forge: memory ceiling raised to {mb} MB while it compiles (nobody held that room)");
+            }
             if forge_decide::over_budget(first.elapsed(), waited, budget) {
                 end(&mut guard, &format!("OVER BUDGET: cargo {} ran past {} s; its own process tree was stopped", cargo_args.join(" "), s.budget_s));
                 return OVER_BUDGET;
@@ -577,7 +582,9 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
                         say(&l);
                         journal(s, &l);
                     }
-                    forge_os::write_last_build(&s.name, &key, *newest);
+                    if forge_decide::speaks_for_its_key(cargo_args) {
+                        forge_os::write_last_build(&s.name, &key, *newest);
+                    }
                     if forge_decide::builds_every_release_binary(cargo_args, &std::fs::read_to_string(work.join("Cargo.toml")).unwrap_or_default()) {
                         forge_os::write_release_seen(&s.name, *newest);
                     }
@@ -679,6 +686,11 @@ fn main() {
             None => {
                 say("usage: forge [--linux] [--conf <file>] <cargo arguments> | --status | --check");
                 REFUSED
+            }
+            Some(_) if linux => {
+                let code = build(&conf, &s, &args);
+                lease_linux_dir(&s);
+                code
             }
             Some(_) => build(&conf, &s, &args),
         },

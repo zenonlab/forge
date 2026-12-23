@@ -209,3 +209,17 @@ fn an_unmeasured_build_never_waits_for_one_that_waits_at_the_door() {
     drop(waiting);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A build near its ceiling while memory is free is given more WHILE it compiles: it ends at its first turn. Its need was
+/// measured on a small change (ceiling 600 MB); it holds 500, then waits for the kernel to give it 300 more. Windows: a
+/// refused commit is an answer there, a killed process on Linux (admit's door case 14 proves the raise on both).
+#[cfg(windows)]
+#[test]
+fn a_build_near_its_ceiling_is_given_more_while_it_compiles() {
+    let (d, lock) = runner_project("raise", "");
+    forge_os::write_need(project(&lock), forge_decide::Need { per_job_mb: 300, whole_mb: 300, inside_mb: 0 });
+    let o = forge(&d, &["eater"], &[(ROLE, "press:500:300")]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert!(said(&o).contains("memory ceiling raised to 900 MB") && !said(&o).contains("OVER ITS MEMORY CEILING"), "{}", said(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}

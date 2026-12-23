@@ -13,6 +13,26 @@ use crate::win::Reserve;
 /// The variable cargo reads first to find a jobserver.
 pub const JOBSERVER_VAR: &str = "CARGO_MAKEFLAGS";
 
+/// What a runner on another system reads first (`forge_decide::far_runner`): there it holds the tokens itself.
+const FAR_RUN: &str = include_str!("far-jobs.sh");
+
+/// The tokens of a build on ANOTHER system (a WSL runner): this system's reserve means nothing there. The runner holds
+/// a fifo, and its standard input carries the count: a pipe the kernel wakes it by, never a file it would look at.
+pub struct FarTokens(Box<dyn std::io::Write + Send>);
+
+impl FarTokens {
+    /// `None`: the runner is already gone, its cargo has what it has.
+    pub fn new(mut to: impl std::io::Write + Send + 'static) -> Option<FarTokens> {
+        to.write_all(FAR_RUN.as_bytes()).ok()?;
+        Some(FarTokens(Box::new(to)))
+    }
+
+    /// The build may run `jobs` jobs from now on (cargo's first needs no token). A runner that ended reads nothing.
+    pub fn set_jobs(&mut self, jobs: u32) {
+        let _ = writeln!(self.0, "{}", jobs.max(1) - 1).and_then(|()| self.0.flush());
+    }
+}
+
 #[derive(Default)]
 struct Count {
     /// Tokens that exist: in the reserve or held by cargo.
@@ -150,6 +170,68 @@ mod tests {
     use std::time::Duration;
 
     const SOON: Duration = Duration::from_secs(20);
+
+    /// The script, then the counts, on one stream. The shell plays them for real below (Unix).
+    #[test]
+    fn a_far_runner_reads_its_script_then_one_count_a_line() {
+        #[derive(Clone, Default)]
+        struct Sent(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Sent {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sent = Sent::default();
+        let mut t = FarTokens::new(sent.clone()).unwrap();
+        for jobs in [4, 1, 0, 12] {
+            t.set_jobs(jobs);
+        }
+        let all = String::from_utf8(sent.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(all.strip_prefix(FAR_RUN), Some("3\n0\n0\n11\n"));
+        assert!(!FAR_RUN.contains('\r'), "a shell of another system reads it");
+    }
+
+    /// The real shell, as `wsl … -- bash -s -- <command>` runs it: the command takes tokens as cargo does.
+    /// Linux: the only system a runner is started on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_far_build_holds_what_was_last_said_and_its_end_is_its_own() {
+        use std::process::{Command, Stdio};
+        let dir = std::env::temp_dir().join(format!("forge-far-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(Command::new("mkfifo").arg(dir.join("go")).status().unwrap().success());
+        // A number of its own: the relay's `head -c <n>` is then found among every process of the machine.
+        let n = 1000 + std::process::id() % 1000;
+        // Takes every token, says so, gives them back when told, then takes one again; its exit code must come through.
+        let build = "f=${CARGO_MAKEFLAGS##*fifo:}; exec 5<>$f; head -c $1 <&5 >/dev/null; : > $0/all; read -r _ < $0/go; printf \"%$1s\" '' >&5; : > $0/given; head -c1 <&5 >/dev/null; : > $0/again; echo $f > $0/name; exit 7";
+        let mut c = Command::new("bash").args(["-s", "--", "sh", "-c", build]).arg(&dir).arg(n.to_string()).stdin(Stdio::piped()).spawn().unwrap();
+        let mut t = FarTokens::new(c.stdin.take().unwrap()).unwrap();
+        let seen = |now: &dyn Fn() -> bool| (0..1000).any(|_| now() || { std::thread::sleep(Duration::from_millis(10)); false });
+        let there = |f: &str| seen(&|| dir.join(f).exists());
+        t.set_jobs(1);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!dir.join("all").exists(), "one job needs no token: there is none");
+        t.set_jobs(1 + n);
+        assert!(there("all"), "the tokens were never given");
+        t.set_jobs(1);
+        let taker = format!("head\0-c\0{n}\0");
+        let taking = || std::fs::read_dir("/proc").unwrap().flatten().any(|p| std::fs::read(p.path().join("cmdline")).is_ok_and(|c| c == taker.as_bytes()));
+        assert!(seen(&taking), "nothing waits for the tokens to take back");
+        std::fs::write(dir.join("go"), "go\n").unwrap();
+        assert!(there("given"));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!dir.join("again").exists(), "a token taken back was given again");
+        t.set_jobs(2);
+        assert!(there("again"), "a token added was never given");
+        assert_eq!(c.wait().unwrap().code(), Some(7));
+        let name = std::fs::read_to_string(dir.join("name")).unwrap();
+        assert!(!Path::new(name.trim()).exists(), "its fifo outlived the build");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// What cargo does, on the same reserve: takes a token, blocked until there is one.
     fn takes(t: &Tokens) -> std::sync::mpsc::Receiver<bool> {

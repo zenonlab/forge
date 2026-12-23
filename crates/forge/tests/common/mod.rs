@@ -231,6 +231,22 @@ pub fn play_role() {
         v.resize(mb << 20, 1);
         assert_eq!(v[v.len() / 2], 1);
     }
+    // Holds the first number of MB, then asks the second until the kernel gives them (DECLARED bound 15 s: its owner
+    // looks once a second).
+    if let Ok(r) = std::env::var(ROLE)
+        && let Some((held, more)) = r.strip_prefix("press:").and_then(|r| r.split_once(':'))
+    {
+        let held = vec![1u8; held.parse::<usize>().unwrap() << 20];
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let mut v: Vec<u8> = Vec::new();
+        while v.try_reserve_exact(more.parse::<usize>().unwrap() << 20).is_err() {
+            if std::time::Instant::now() > until {
+                std::process::exit(3);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(held[held.len() / 2], 1);
+    }
 }
 
 pub fn print_env_runner() -> &'static str {

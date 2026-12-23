@@ -37,7 +37,7 @@ jobs:
         run: sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test -p forge --test tree --locked -q
         env:
           RUSTFLAGS: -D warnings
-  # The cargo wrapper on NATIVE Linux (no WSL, no Windows mutex): the distribution's cargo wrapped by
+  # The cargo wrapper on NATIVE Linux (no WSL, no Windows mutex): the machine's /usr/bin/cargo wrapped by
   # tools/cargo-lock.sh, forge's flock as the machine lock, proven held while a cargo runs, freed on kill -9,
   # and shared between root and the runner's user (tools/cargo-lock-test.sh).
   cargo-lock:
@@ -50,7 +50,9 @@ jobs:
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo build --release --locked -q -p forge
       - run: sudo install -m 755 target/release/forge /usr/local/bin/forge && echo "lock ci-cargo-lock" | sudo tee /usr/local/bin/forge-machine.conf
-      - run: sudo apt-get update -q && sudo apt-get install -y -q cargo
+      # The machine's `cargo` is the one rustup already put here: a distribution's own brings a whole compiler this job
+      # never runs, and its mirror once took ten minutes to send it (2026-12-23, the job cut at its limit).
+      - run: sudo install -m 755 "$(rustup which cargo)" /usr/bin/cargo
       - run: sudo env PATH="$SYSTEM_PATH" sh tools/cargo-lock.sh
       - run: sudo env PATH="$SYSTEM_PATH" sh tools/cargo-lock-test.sh "$(id -un)"
   # The concurrency protocols (CONTRACT F6b) checked by TLC: each model green, each counter-model (one rule of today

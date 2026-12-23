@@ -51,6 +51,14 @@ pub fn all_held(needs: &[String], held: Option<&[String]>) -> bool {
     held.is_none_or(|held| needs.iter().all(|n| held.contains(n)))
 }
 
+/// Does a green build speak for EVERY unit of its key? One that names its targets (`--test door`) leaves the others as they
+/// were: remembered as the last build, it would vouch for a source they never saw (2026-12-23: the next whole build was
+/// said « rebuilt without a change », and asked the memory of a build with nothing to compile).
+pub fn speaks_for_its_key(args: &[String]) -> bool {
+    let named = ["--test", "--bin", "--example", "--bench"];
+    !args.iter().take_while(|a| *a != "--").any(|a| named.contains(&a.split('=').next().unwrap_or("")))
+}
+
 /// What decides the units cargo compiles, from a build's arguments: the verb (`test` and `build --tests` compile the
 /// same units: « tests »), the packages (sorted), features, profile and target. Never the output flags (`-q`) nor a
 /// test filter. Two builds with the same key and no newer source must rebuild nothing.
@@ -132,6 +140,16 @@ mod waste_tests {
         assert_ne!(build_key(&a("build -p a")), build_key(&a("build -p a --release")));
         assert_ne!(build_key(&a("test -p a")), build_key(&a("test -p a -p b")), "another package set unifies features otherwise");
         assert_eq!(build_key(&a("build --features x -p a")), "build -p a --features x");
+    }
+
+    #[test]
+    fn a_build_of_named_targets_never_speaks_for_the_others() {
+        for no in ["test -p a --test door", "build --bin x", "test --test=door", "build --example e -q", "build --bench b"] {
+            assert!(!speaks_for_its_key(&a(no)), "{no}");
+        }
+        for yes in ["build --tests -p a", "test -p a one_test", "test -p a --bins --lib", "test -p a -- --test"] {
+            assert!(speaks_for_its_key(&a(yes)), "{yes}");
+        }
     }
 
     #[test]
