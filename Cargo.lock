@@ -45,6 +45,7 @@ name = "stack"
 version = "0.1.0"
 dependencies = [
  "forge-decide",
+ "forge-os",
  "stack-plan",
 ]
 

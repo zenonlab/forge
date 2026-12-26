@@ -7,4 +7,5 @@ publish = false
 
 [dependencies]
 forge-decide.workspace = true
+forge-os.workspace = true
 stack-plan.workspace = true

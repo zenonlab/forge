@@ -236,7 +236,8 @@ changing its clause in the same commit.
   bit. `stack fleet` checks it in EVERY repository met, Rust or not, and in the one a given folder lives in, each
   read from its own index (the caller's `GIT_*` repository variables are dropped). Tests:
   `a_hook_without_its_execute_bit_is_named`, `a_hook_recorded_without_its_execute_bit_turns_the_check_red`,
-  `a_repository_without_rust_has_its_hooks_checked_by_the_fleet`.
+  `a_repository_without_rust_has_its_hooks_checked_by_the_fleet`. A linked copy (worktree, the bench's mutants) whose repository is met too is
+  not judged a second time: `a_linked_copy_is_judged_only_where_its_repository_is_not`.
 - F23. A build with nothing to recompile never asks a compilation's memory (2026-12-22: a bench step with 0 units to
   rebuild asked 3.6 GB, a neighbour's build zone was written out then read back, twice in one bench). Nothing to
   recompile = same key as the last successful build, no newer source, artifacts in place (`nothing_to_rebuild`); a
@@ -309,6 +310,29 @@ changing its clause in the same commit.
   each other's pins, the second is refused by name
   (`a_second_release_of_a_project_is_refused_while_the_first_is_at_work`). Tests: `a_project_owes_its_steps_in_one_order_and_none_is_skipped`,
   `a_release_moves_and_commits_a_user_then_stops_at_the_proof_it_cannot_have` (real repositories, real cargo).
+- F33. A known flaw of a third-party library is said, and never published (2026-12-26: three of `serde_json` lay in three
+  projects, and only the one whose CI asked would have told). The judge is `cargo-deny` and the RustSec base, asked for
+  every lock git tracks; an accepted flaw lives in the project's own `deny.toml` with its reason, no list here. An
+  answer that names nothing and is not green, an absent `cargo-deny`, a silence of two minutes: « not judged », a red.
+  `stack publish` refuses on it. An advisory appears without any change of ours, so the fleet (`--flaws <file>`) has one
+  look a day made apart, reads the last one, looks again while it is red, and is red when the look has not run for
+  seven days. Tests: `every_known_flaw_is_named_with_its_remedy_and_an_unreadable_answer_is_red`,
+  `a_look_is_made_once_a_day_again_while_red_and_a_lost_one_is_said`,
+  `a_flaw_is_red_kept_for_the_fleet_and_a_missing_judge_too` (the real binary, a stand-in judge).
+- F34. A public project shows its papers (2026-12-26: five public repositories, none said whom to tell of a flaw). README,
+  LICENSE and SECURITY.md are tracked at its root, or `stack check` and the fleet are red; `stack install --public` writes
+  SECURITY.md (no address in it: the publisher's is in git's history), never a licence, which its author chooses. A
+  private project owes none. Tests: `a_public_project_shows_its_three_papers_and_a_private_one_owes_none`,
+  `a_public_repository_without_its_security_page_is_red_until_it_is_tracked` (the real binary).
+- F35. Work that exists on one disk only is said, and copied (2026-12-26: 23 projects held commits no remote had, one of
+  them 411; one lost disk lost them all). `stack copies [--into <file>] <place> <folder>...`: every repository whose
+  branches hold a commit no remote has is fetched into `<place>/<name>.git`, a bare repository git keeps up to date (only
+  what is new is written; a rewritten branch leaves its commits in the copy's reflog). It FETCHES, so no hook of the
+  project plays, and nothing leaves the machine. Two repositories of one name, a git that does not answer, a place that
+  cannot be written, a copy on the project's own disk (`forge_os::same_volume`), a branch git's fetch left out without an error (the copy is read
+  back, `branches_not_copied`; a project cloned with a part of its history is asked for as such): a red. The fleet (`--copies <file> <place>`) has it made once a day apart, as F33's look. Tests:
+  `only_what_no_remote_holds_is_owed_and_nothing_unread_or_overwritten_is_silent`,
+  `commits_that_exist_here_only_get_a_second_copy_kept_up_to_date` (the real binary).
 - F32. A project's Linux build is forge's, never a conf and a script copied in each repository (2026-12-23: three copies).
   First argument `--linux`: the same project, named `<name>-linux` (its own need, lock and directory), its cargo run by
   this machine's `linux` command into `/dev/shm/<name>-linux`. `--linux --install <binary> <folder>` copies the release

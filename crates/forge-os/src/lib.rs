@@ -21,6 +21,7 @@ mod needs;
 mod places;
 mod tokens;
 mod trees;
+mod volume;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -31,6 +32,7 @@ pub use needs::*;
 pub use places::*;
 pub use tokens::{FarTokens, JOBSERVER_VAR, Tokens};
 pub use trees::*;
+pub use volume::same_volume;
 pub use forge_decide::Reading;
 
 /// Seconds since 1970.
@@ -564,20 +566,9 @@ pub fn keep_own_std_handles_from_children() {
 /// out of the caller's job when the job allows it (a service runs in none); Linux, its own transient systemd unit
 /// `unit` (a child of the watcher's oneshot unit dies with it); macOS, its own session. Its pid, or why not.
 pub fn start_outliving(words: &[String], unit: &str) -> Result<u32, String> {
-    let (program, args) = words.split_first().ok_or("empty command")?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = unit; // a systemd unit name: Linux only, Windows has no such thing
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        keep_own_std_handles_from_children();
-        let go = |flags: u32| Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
-        let base = OUTLIVING_FLAGS_WINDOWS;
-        // A job that refuses breakaway answers « access denied »: then the keeper stays in it (it lives as long as the job).
-        go(base | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| go(base)).map(|c| c.id()).map_err(|e| format!("cannot start {program} ({e})"))
-    }
     #[cfg(target_os = "linux")]
     {
+        let (program, args) = words.split_first().ok_or("empty command")?;
         let mut c = Command::new("systemd-run");
         c.args(["--quiet", "--collect", "--unit", unit, "--"]).arg(program).args(args);
         let ok = c.stdin(Stdio::null()).status().map_err(|e| format!("cannot start systemd-run ({e})"))?;
@@ -586,12 +577,30 @@ pub fn start_outliving(words: &[String], unit: &str) -> Result<u32, String> {
         }
         Ok(0)
     }
-    #[cfg(all(unix, not(target_os = "linux")))]
+    #[cfg(not(target_os = "linux"))]
     {
-        use std::os::unix::process::CommandExt;
-        let _ = unit;
-        Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map(|c| c.id()).map_err(|e| format!("cannot start {program} ({e})"))
+        let _ = unit; // a systemd unit name: Linux only
+        start_apart(words)
     }
+}
+
+/// Starts `words` apart from its caller: no output, no window, its own group, ended with none of the caller's gestures.
+/// Under Linux a systemd service of the caller still takes it when it stops: what must live on is `start_outliving`'s.
+pub fn start_apart(words: &[String]) -> Result<u32, String> {
+    let (program, args) = words.split_first().ok_or("empty command")?;
+    let mut c = Command::new(program);
+    c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    let started = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        keep_own_std_handles_from_children();
+        // A job that refuses breakaway answers « access denied »: then the keeper stays in it (it lives as long as the job).
+        c.creation_flags(OUTLIVING_FLAGS_WINDOWS | CREATE_BREAKAWAY_FROM_JOB).spawn().or_else(|_| c.creation_flags(OUTLIVING_FLAGS_WINDOWS).spawn())
+    };
+    #[cfg(unix)]
+    let started = std::os::unix::process::CommandExt::process_group(&mut c, 0).spawn();
+    started.map(|c| c.id()).map_err(|e| format!("cannot start {program} ({e})"))
 }
 
 /// The pids the memory door's ledger shows alive under `name` (a lease's keeper).

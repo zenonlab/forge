@@ -5,7 +5,9 @@
 //!   stack hook pre-commit | stack hook commit-msg <file>           what the git hooks run
 //!   stack publish <message file>                                   the tree as one public commit (see `publish`)
 //!   stack release <message file> [--plan] [--for <project>=<message file>]... <folder>...   see `release`
-//!   stack fleet [--hook] [--exceptions <file>] <folder>...         every Rust repository under the folders (see `fleet`)
+//!   stack flaws [--into <file>] [<folder>...]                      known flaws of the third-party libraries (see `flaws`)
+//!   stack copies [--into <file>] <place> <folder>...               a second copy of what exists here only (see `copies`)
+//!   stack fleet [--hook] [--exceptions <file>] [--flaws <file>] [--copies <file> <place>] <folder>...   every Rust repository under the folders (see `fleet`)
 //! What a project carries: `forge.conf` (compiles through forge) or a declared own build; `stack.conf`
 //! (visibility, gates, commit language); `.githooks/pre-commit` running `assay gates [--skip <gates>]`;
 //! `.githooks/commit-msg` refusing a non-English message where declared; `core.hooksPath`; hooks kept LF.
@@ -17,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
+mod copies;
+mod flaws;
 mod release;
 
 fn say(s: &str) {
@@ -112,6 +116,11 @@ fn measure_gate(root: &Path, gate: &str) -> Result<usize, String> {
     }
 }
 
+/// What git tracks at the root of `root` (F34): a page never committed is seen by nobody.
+fn root_names(root: &Path) -> Vec<String> {
+    git(root, &["ls-files", "--", ":(glob)*"]).map(|s| s.lines().map(String::from).collect()).unwrap_or_default()
+}
+
 fn write_new(path: &Path, text: &str, done: &mut Vec<String>) -> Result<(), String> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{} ({e})", d.display()))?;
@@ -185,6 +194,11 @@ fn install(args: &[String]) -> Result<i32, String> {
     if let Some(t) = stack_plan::attributes_with(std::fs::read_to_string(&attr).ok().as_deref()) {
         write_new(&attr, &t, &mut done)?;
     }
+    let page = root.join("SECURITY.md");
+    if let Some(text) = stack_plan::page_to_write(public, page.exists()) {
+        write_new(&page, text, &mut done)?;
+        git(&root, &["add", "--", "SECURITY.md"]).ok_or("REFUSED: git add SECURITY.md failed")?;
+    }
     if let Some(m) = root_manifest(&root) {
         if let Some(t) = std::fs::read_to_string(&m).ok().and_then(|t| stack_plan::manifest_with_dev_libraries(&t)) {
             write_new(&m, &t, &mut done)?;
@@ -238,13 +252,16 @@ fn missing_at(root: &Path) -> (Vec<String>, Vec<String>) {
             missing.push("stack.conf (run: stack install --public|--private)".into());
             None
         }
-        Ok(t) => match known_gates().and_then(|k| stack_plan::parse(&t, &k)) {
-            Ok(c) => Some(c),
-            Err(e) => {
-                missing.push(e);
-                None
+        Ok(t) => {
+            missing.extend(stack_plan::papers_missing(&t, &root_names(&root)).iter().map(|p| format!("a public project shows {p}")));
+            match known_gates().and_then(|k| stack_plan::parse(&t, &k)) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    missing.push(e);
+                    None
+                }
             }
-        },
+        }
     };
     if let Some(c) = &conf {
         match &c.build {
@@ -313,7 +330,31 @@ fn missing_at(root: &Path) -> (Vec<String>, Vec<String>) {
     (missing, notes)
 }
 
-/// `stack fleet [--exceptions <file>] <folder>...`: every direct child of the folders that is a git
+/// A repository's folder name and place.
+type Repo = (String, PathBuf);
+
+/// The direct children of `dirs` that are git repositories: those tracking a Cargo.toml, then the others, with the one a
+/// folder lives in. `visiting` first: git answers for each of them.
+fn repositories(dirs: &[PathBuf]) -> Result<(Vec<Repo>, Vec<Repo>), String> {
+    let (mut repos, mut others): (Vec<Repo>, Vec<Repo>) = (Vec::new(), Vec::new());
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    for d in dirs {
+        let mut here: Vec<PathBuf> = std::fs::read_dir(d).map_err(|e| format!("REFUSED: {} unreadable ({e})", d.display()))?.flatten().map(|e| e.path()).collect();
+        here.sort();
+        for p in here.into_iter().filter(|p| p.join(".git").exists()) {
+            let manifests = git(&p, &["ls-files", "--", "*Cargo.toml"]).unwrap_or_default();
+            if manifests.is_empty() { &mut others } else { &mut repos }.push((name(&p), p));
+        }
+        if let Some(top) = git(d, &["rev-parse", "--show-toplevel"]).map(|s| PathBuf::from(s.trim())) {
+            if !others.iter().any(|(_, p)| *p == top) {
+                others.push((name(&top), top));
+            }
+        }
+    }
+    Ok((repos, others))
+}
+
+/// `stack fleet [--exceptions <file>] [--flaws <file>] <folder>...`: every direct child of the folders that is a git
 /// repository tracking a Cargo.toml must have its stack complete and green (`stack check`, gates
 /// included, all repositories at once). The folders and the exception file are given by the caller,
 /// NEVER written here (another machine, another user). Verdict and exception rules: `stack_plan::fleet_verdict`.
@@ -321,14 +362,20 @@ fn missing_at(root: &Path) -> (Vec<String>, Vec<String>) {
 /// execute bit checked (F22): no exception there, the repair is one command and changes no content.
 /// `--hook`: for a session-start hook, whose harness reads stdout ONLY on exit 0 (Claude Code, Codex): the
 /// verdict goes to stdout and the exit is 0, red or green, so the agent READS the red instead of losing it.
+/// `--flaws <file>`: the last look for known flaws is read there, and a due one started apart (F33, no exception).
+/// `--copies <file> <place>`: the same for the second copies kept under `<place>` (F35).
 fn fleet(args: &[String]) -> Result<i32, String> {
-    let (mut file, mut dirs, mut hook) = (None, Vec::new(), false);
+    let (mut file, mut flaws, mut copies, mut dirs, mut hook) = (None, None, None, Vec::new(), false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "--hook" {
             hook = true;
         } else if a == "--exceptions" {
             file = Some(it.next().ok_or("REFUSED: --exceptions needs its file")?);
+        } else if a == "--flaws" {
+            flaws = Some(it.next().ok_or("REFUSED: --flaws needs its file")?);
+        } else if a == "--copies" {
+            copies = Some(it.next().zip(it.next()).ok_or("REFUSED: --copies needs its file, then the place of the copies")?);
         } else {
             dirs.push(PathBuf::from(a));
         }
@@ -341,22 +388,8 @@ fn fleet(args: &[String]) -> Result<i32, String> {
         None => Vec::new(),
     };
     visiting(&std::env::current_dir().map_err(|e| e.to_string())?)?;
-    let mut repos: Vec<(String, PathBuf)> = Vec::new();
-    let mut others: Vec<(String, PathBuf)> = Vec::new();
-    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    for d in &dirs {
-        let mut here: Vec<PathBuf> = std::fs::read_dir(d).map_err(|e| format!("REFUSED: {} unreadable ({e})", d.display()))?.flatten().map(|e| e.path()).collect();
-        here.sort();
-        for p in here.into_iter().filter(|p| p.join(".git").exists()) {
-            let rust = git(&p, &["ls-files", "--", "*Cargo.toml"]).is_some_and(|s| !s.is_empty());
-            if rust { &mut repos } else { &mut others }.push((name(&p), p));
-        }
-        if let Some(top) = git(d, &["rev-parse", "--show-toplevel"]).map(|s| PathBuf::from(s.trim())) {
-            if !others.iter().any(|(_, p)| *p == top) {
-                others.push((name(&top), top));
-            }
-        }
-    }
+    let (mut repos, others) = repositories(&dirs)?;
+    without_copies(&mut repos);
     let found: Vec<(String, Vec<String>)> = std::thread::scope(|s| {
         let running: Vec<_> = repos.iter().map(|(n, p)| (n.clone(), s.spawn(move || missing_at(p).0))).collect();
         running.into_iter().map(|(n, h)| (n, h.join().unwrap_or_else(|_| vec!["the check panicked".into()]))).collect()
@@ -369,6 +402,8 @@ fn fleet(args: &[String]) -> Result<i32, String> {
     let (mut red, excepted) = stack_plan::fleet_verdict(&found, &exceptions);
     red.extend(gaps);
     red.extend(cargo_door_gap());
+    red.extend(flaws.map(|f| flaws::last_look("flaws", "known flaws of the libraries", f, None, &dirs)).unwrap_or_default());
+    red.extend(copies.map(|(f, place)| flaws::last_look("copies", "second copies of the projects", f, Some(place), &dirs)).unwrap_or_default());
     let tell = |s: &str| if hook { println!("stack: {s}") } else { say(s) };
     for e in &excepted {
         tell(e);
@@ -382,6 +417,14 @@ fn fleet(args: &[String]) -> Result<i32, String> {
     }
     tell("fleet RED: fix each line at its source (`stack install`, `stack check` in that repository), or add a typed exception line");
     Ok(if hook { 0 } else { 1 })
+}
+
+/// Takes out a linked copy (its `.git` is a file) of a repository met here: the bench's folder of mutants, a worktree. It holds
+/// that repository at another moment, whose reds nobody has to repair. A copy whose repository is NOT met stays judged.
+fn without_copies(repos: &mut Vec<Repo>) {
+    let whole: Vec<PathBuf> = repos.iter().filter_map(|(_, p)| p.join(".git").canonicalize().ok().filter(|g| g.is_dir())).collect();
+    let from = |p: &Path| git(p, &["rev-parse", "--git-common-dir"]).and_then(|s| p.join(s.trim()).canonicalize().ok());
+    repos.retain(|(_, p)| p.join(".git").is_dir() || !from(p).is_some_and(|g| whole.contains(&g)));
 }
 
 /// The door of a cargo outside forge, installed beside this program, still named by the cargo config.
@@ -525,6 +568,10 @@ fn publish_at(root: &Path, msg: &str) -> Result<(), String> {
     if let Some(r) = mutation_gap(&root).or_else(|| proof_gap(&root)) {
         return Err(r);
     }
+    // No known flaw of a library is published (F33): fixed, or accepted in the project's own `deny.toml` with its reason.
+    if let Some(r) = stack_plan::flaws_refusal(&flaws::flaws_at(&root)) {
+        return Err(r);
+    }
     // The public main's CI is READ before publishing on top of it (2026-12-17: admit's CI red for 4 publications,
     // seen by no one). Asked to GitHub through `gh` (the operator's read access); unreadable = refused, named.
     let slug = url.trim_end_matches(".git").trim_end_matches('/').rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
@@ -648,7 +695,9 @@ fn main() {
         Some("bump") => bump(&args[1..]),
         Some("release") => release::release(&args[1..]),
         Some("fleet") => fleet(&args[1..]),
-        _ => Err("usage: stack install --public|--private [--build-own <reason>] | stack check | stack hook <pre-commit|commit-msg file> | stack publish <message file> | stack bump <crate> | stack release <message file> [--plan] [--for <project>=<message file>]... <folder>... | stack fleet [--hook] [--exceptions <file>] <folder>...".into()),
+        Some("flaws") => flaws::flaws(&args[1..]),
+        Some("copies") => copies::copies(&args[1..]),
+        _ => Err("usage: stack install --public|--private [--build-own <reason>] | stack check | stack hook <pre-commit|commit-msg file> | stack publish <message file> | stack bump <crate> | stack release <message file> [--plan] [--for <project>=<message file>]... <folder>... | stack flaws [--into <file>] [<folder>...] | stack copies [--into <file>] <place> <folder>... | stack fleet [--hook] [--exceptions <file>] [--flaws <file>] [--copies <file> <place>] <folder>...".into()),
     };
     std::process::exit(match r {
         Ok(c) => c,

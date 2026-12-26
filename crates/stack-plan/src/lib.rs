@@ -8,10 +8,16 @@
 //! `known`. A copy here drifted once already; a second list is a second source and is forbidden.
 #![forbid(unsafe_code)]
 
+mod copies;
+mod flaws;
 mod hooks;
+mod papers;
 mod publish;
 mod release;
+pub use copies::{branches_not_copied, copies_owed};
+pub use flaws::{flaws, flaws_refusal, look_due, look_gaps, look_text, ASK};
 pub use hooks::{hook_line, hook_with_line, hooks_not_executable, lacks_hook_line, names_the_publisher, URL};
+pub use papers::{page_to_write, papers_missing};
 pub use publish::{basic_auth, ci_refusal, mutate_paths, mutation_refusal, named_lines, never_taken, private_trailers, proof_refusal, run_id, token, RED_JOBS};
 pub use release::{all_committed, ended_green, git_pins, move_message, next_step, programs, pure_move, release_args, release_order, same_url, step_to_play, Facts, Project, ReleaseArgs, Step};
 
