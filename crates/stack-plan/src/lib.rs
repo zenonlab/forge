@@ -19,7 +19,7 @@ pub use flaws::{flaws, flaws_refusal, look_due, look_gaps, look_text, ASK};
 pub use hooks::{hook_line, hook_with_line, hooks_not_executable, lacks_hook_line, names_the_publisher, URL};
 pub use papers::{page_to_write, papers_missing};
 pub use publish::{basic_auth, ci_refusal, mutate_paths, mutation_refusal, named_lines, never_taken, private_trailers, proof_refusal, run_id, token, RED_JOBS};
-pub use release::{all_committed, ended_green, git_pins, move_message, next_step, programs, pure_move, release_args, release_order, same_url, step_to_play, Facts, Project, ReleaseArgs, Step};
+pub use release::{all_committed, ended_green, git_pins, move_message, next_step, pins_outside_root, programs, pure_move, release_args, release_order, same_url, step_to_play, Facts, Project, ReleaseArgs, Step};
 
 /// Every key of `stack.conf`, closed list, every key required.
 pub const KEYS: [&str; 4] = ["visibility", "gates", "commit-language", "build"];

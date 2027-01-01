@@ -58,6 +58,16 @@ pub fn bare(dir: &Path) -> Command {
     for k in forge_config::KEYS.iter().map(|k| forge_config::env_key(k)).chain(["WSLENV", "ADMIT_CORES"].map(String::from)) {
         c.env_remove(k);
     }
+    // ⚠️ The cargo found first is the test's own (own-cargo/cargo): no case builds anything, each only needs a cargo that
+    // answers. This machine's may be tools/cargo-lock.sh, which starts the INSTALLED forge: a test judges the one just
+    // built, never the one it is about to replace (2027-01-01). A committed file, never written here: a script just
+    // written cannot be run while a neighbour test forks (« text file busy »).
+    #[cfg(unix)]
+    {
+        let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/own-cargo");
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        c.env("PATH", std::env::join_paths(std::iter::once(own).chain(std::env::split_paths(&path))).unwrap());
+    }
     c
 }
 

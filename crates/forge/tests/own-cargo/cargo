@@ -1,0 +1,3 @@
+#!/bin/sh
+# The cargo of forge's own tests (common/mod.rs, `bare`): it answers and builds nothing.
+echo 'cargo of the tests'

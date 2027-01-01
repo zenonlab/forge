@@ -358,3 +358,4 @@ After the project's build zone was given back, the next build asks the need of a
 then reloads 3.8 GB under that ceiling, is killed (code 12), and forge starts again with a grown need: one wasted
 turn (about 7 s) and one job instead of several. Done when the runner says the size it is about to reload BEFORE it
 writes (known from its copy), and forge asks the door for it at the first turn.
+- [ ] JOB TOKENS LOST AFTER A WAIT FOR CORES (2027-01-01, native Linux): « waiting for cores », then cargo says « failed to connect to jobserver …/forge-jobs: no such file »; the build goes on with cargo's own count, the cores lent are lost. Find who removes the pipe's name between the wait and the start.

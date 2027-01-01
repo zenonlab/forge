@@ -32,6 +32,14 @@ pub fn git_pins(manifest: &str) -> Vec<(String, String)> {
     out
 }
 
+/// A commit is pinned in ONE place, the root manifest: `stack bump` and `stack release` read no other, so a pin written
+/// in a member was moved by nobody (2027-01-01: two projects built on two versions of the memory door). One line for
+/// each pin met in another manifest; `manifests` = every tracked one, (path, text).
+pub fn pins_outside_root(manifests: &[(String, String)], root: &str) -> Vec<String> {
+    let elsewhere = manifests.iter().filter(|(path, _)| path != root);
+    elsewhere.flat_map(|(path, text)| git_pins(text).into_iter().map(move |(k, _)| format!("{path} pins {k} itself: pin it in `[workspace.dependencies]` of {root}, and write `{k}.workspace = true` here"))).collect()
+}
+
 /// The projects a release of `start` moves, each after everything it pins; `start` first. A cycle is refused by name:
 /// no order would leave every project built on published code.
 pub fn release_order(projects: &[Project], start: usize) -> Result<Vec<usize>, String> {
@@ -204,6 +212,17 @@ mod tests {
         let r = "a".repeat(40);
         let m = format!("[workspace.dependencies]\nadmit = {{ git = \"https://h/admit\", rev = \"{r}\" }}\nlocal = {{ path = \"x\" }}\n# old = {{ git = \"https://h/old\", rev = \"{r}\" }}\n[dev-dependencies]\nadmit = {{ git = \"https://h/admit\", rev = \"{r}\" }}\n");
         assert_eq!(git_pins(&m), vec![("admit".to_string(), "https://h/admit".to_string())]);
+    }
+
+    /// Sabotages: the root's own pin accused; a member's pin let through; a member that follows the root accused.
+    #[test]
+    fn a_commit_is_pinned_in_the_root_manifest_only() {
+        let pin = format!("[dependencies]\nadmit = {{ git = \"https://h/admit\", rev = \"{}\" }}\n", "a".repeat(40));
+        let at = |path: &str, text: &str| (path.to_string(), text.to_string());
+        let met = [at("Cargo.toml", &pin), at("crates/a/Cargo.toml", "[dependencies]\nadmit.workspace = true\n"), at("crates/b/Cargo.toml", &pin)];
+        let said = pins_outside_root(&met, "Cargo.toml");
+        assert!(said.len() == 1 && said[0].starts_with("crates/b/Cargo.toml pins admit itself"), "{said:?}");
+        assert!(pins_outside_root(&met[..2], "Cargo.toml").is_empty());
     }
 
     /// Sabotage: any step skipped or swapped.

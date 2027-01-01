@@ -1,8 +1,7 @@
 //! THE ONLY OS KNOWLEDGE of forge: the machine-wide lock, what the machine has left, starting cargo in its
 //! own process group and stopping ONLY that tree, file-tree size/copy/removal, modification times.
 //! `std` only. `unsafe` lives ONLY in the Windows FFI block below (kernel32, documented signatures).
-//! A build forge starts dies with forge, however forge dies (`TreeGuard`: a guard process on Unix, a job
-//! object on Windows).
+//! A build forge starts dies with forge, however forge dies (`TreeGuard`: the memory door's `Hold`).
 //! WARNING: a stop is NEVER a wide kill (no `pkill cargo`, no machine-wide taskkill): only the tree forge
 //! started. A wide kill would end another session's build or an unrelated tool.
 //! WARNING: the lock is the KERNEL's, released when its holder dies (Windows named mutex: an abandoned mutex
@@ -207,19 +206,14 @@ pub fn reading(dir: &Path) -> Reading {
 /// (so the budget can stop exactly its tree), a signal that ends forge never reaches it, and the build runs
 /// on orphaned, holding its build directory (measured 06/12 on native Arch: `timeout` ended forge, its cargo
 /// ran 50 s more, the next build blocked on the directory lock).
-/// Unix: a guard (`forge --guard`) is born FIRST and leads a new process group; cargo is born INTO that group.
-/// The guard reads a pipe from forge: the kernel closes it when forge dies, the guard wakes on EOF and kills
-/// its whole group. There is no instant where cargo lives unguarded (a guard started after cargo raced:
-/// a test killed forge in between, seen red 06/12).
-/// Windows: the OS does it: forge sits in a job object with KILL_ON_JOB_CLOSE before it starts anything;
-/// every descendant inherits the job; forge's death closes the last handle and the kernel ends the tree.
-/// ⚠️ NEVER a signal handler instead: SIGKILL and TerminateProcess run nothing in the dying process. NEVER a
-/// polling watcher (a timer where the kernel knows, pid reuse).
+/// 🛑 The memory door does it, for every program that starts a job through it (admit DESIGN.md section 12: the job and
+/// all it started end with the `Hold`): Unix by a keeper born with the job, Windows by the door's job object. NEVER a
+/// guard of forge's own beside it: two ways to end one tree, and only one of them ended a program that had left the group.
+/// Windows: forge itself also sits in a job object with KILL_ON_JOB_CLOSE before it starts anything.
 pub struct TreeGuard {
-    /// The id `stop_tree` takes: the process group on Unix (the guard's pid), cargo's pid on Windows.
+    /// cargo's pid, for `taskkill`.
+    #[cfg(windows)]
     tree: u32,
-    #[cfg(unix)]
-    guard: Option<(Option<std::process::ChildStdin>, Child)>,
     /// The door's hold (admit): the build's ledger entry and kernel memory ceiling, kept while it runs.
     hold: Option<admit::Hold>,
 }
@@ -307,12 +301,8 @@ pub fn wait_limit_s() -> u64 {
 pub const GAVE_UP: &str = admit::decide::GAVE_UP;
 pub use admit::decide::until_limit_ms;
 
-/// The word forge writes to its guard when the build ended or forge stopped it: the guard stops nothing.
-#[cfg(unix)]
-const GUARD_RELEASE: &[u8] = b"released\n";
-
-/// Starts `program args` in `dir` with `env`, in ITS OWN process group, stdio inherited (the caller sees
-/// cargo live), its tree bound to forge's life (`TreeGuard`). No guard = no build (fail-closed).
+/// Starts `program args` in `dir` with `env`, in its own process group, stdio inherited (the caller sees
+/// cargo live), its tree bound to forge's life (`TreeGuard`).
 /// ⚠️ THROUGH THE MEMORY DOOR, always: `admit::run` (zenonlab/admit, the door every program of the fleet
 /// shares) starts the build only if memory left covers what every running job and reserved process may
 /// still take, plus this build's ceiling (whatever fits between `min_mb` and `max_mb`), plus the floor; it
@@ -335,35 +325,20 @@ pub fn start(name: &str, (min_mb, max_mb): (u64, u64), beside_mb: u64, priority:
     // ⚠️ Linux: the build is the kernel's FIRST victim on true memory exhaustion (oom_score_adj 1000, man 5 proc;
     // raising it needs no privilege), never the human's programs: forge leaves a lone one-job build to the
     // kernel instead of cutting it on its reserve (forge_decide::cut_alone). Set on forge itself BEFORE the
-    // guard and cargo are born, so every descendant inherits it at fork: no instant where a rustc runs without
+    // door's keeper and cargo are born, so every descendant inherits it at fork: no instant where a rustc runs without
     // it (writing the child's file after spawn would race its first fork). NEVER removed: no mark = refused.
     #[cfg(target_os = "linux")]
     std::fs::write("/proc/self/oom_score_adj", "1000").map_err(|e| format!("REFUSED: cannot make the build the kernel's first victim on memory exhaustion (/proc/self/oom_score_adj: {e})"))?;
     #[cfg(unix)]
     {
-        use std::os::unix::process::CommandExt;
-        let exe = own_exe().map_err(|e| format!("REFUSED: forge cannot find itself to guard its build ({e})"))?;
-        let mut g = Command::new(exe);
-        g.arg("--guard").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
-        let mut guard = g.spawn().map_err(|e| format!("REFUSED: cannot start the guard of the build ({e})"))?;
-        let mut tree = TreeGuard { tree: guard.id(), guard: Some((guard.stdin.take(), guard)), hold: None };
-        let group = tree.tree as i32;
         // A WSL unit only means something to a door started from Windows (admit refuses it elsewhere).
         let _ = wsl_unit;
-        let started = admit::run(&req, "nice", |c| {
-            c.args(["-n", "19", program]).args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v))).process_group(group);
-        });
-        match started {
-            Ok(job) => {
-                let (child, hold) = job.into_parts();
-                tree.hold = Some(hold);
-                Ok((child, tree))
-            }
-            Err(e) => {
-                tree.release();
-                Err(refused(e))
-            }
-        }
+        let job = admit::run(&req, "nice", |c| {
+            c.args(["-n", "19", program]).args(args).current_dir(dir).envs(env.iter().map(|(k, v)| (*k, v)));
+        })
+        .map_err(refused)?;
+        let (child, hold) = job.into_parts();
+        Ok((child, TreeGuard { hold: Some(hold) }))
     }
     #[cfg(windows)]
     {
@@ -422,42 +397,13 @@ impl TreeGuard {
         admit::LedgerWake::new().wait(&[], most);
     }
 
-    /// Stops the build's whole tree, and only it.
-    pub fn stop(&self) {
-        stop_tree(self.tree);
-    }
-
-    /// The build is over (ended, or stopped by forge): the guard leaves WITHOUT stopping anything, and never
-    /// outlives this call (the group id may be reused from then on). Called again: nothing.
-    pub fn release(&mut self) {
+    /// Stops the build's whole tree, and only it. Called again: nothing.
+    pub fn stop(&mut self) {
         #[cfg(unix)]
-        if let Some((stdin, mut child)) = self.guard.take() {
-            if let Some(mut s) = stdin {
-                use std::io::Write;
-                let _ = s.write_all(GUARD_RELEASE);
-            }
-            let _ = child.wait();
-        }
-    }
-}
-
-/// `forge --guard` (Unix, started by `start` only): waits for its standard input to close. Closed after the
-/// release word: nothing to stop. Closed without it: forge died, its own process group (the build) is killed.
-pub fn guard_main() -> i32 {
-    #[cfg(unix)]
-    {
-        use std::io::Read;
-        let mut got = Vec::new();
-        let _ = std::io::stdin().read_to_end(&mut got);
-        if got != GUARD_RELEASE {
-            stop_tree(std::process::id());
-        }
-        0
-    }
-    #[cfg(windows)]
-    {
-        eprintln!("forge: --guard is Unix only (Windows binds the build through a job object)");
-        4
+        drop(self.hold.take());
+        // The sentinel holds the door's job object open too: letting the hold go would not be enough.
+        #[cfg(windows)]
+        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &self.tree.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
 }
 
@@ -493,15 +439,6 @@ pub fn hand_down(vars: &[(&'static str, String)]) -> Vec<(&'static str, String)>
         }
     }
     env
-}
-
-/// Stops the child's whole tree, and only it.
-/// `pid` is the child `start` returned (its process group on Unix: the whole group goes).
-pub fn stop_tree(pid: u32) {
-    #[cfg(unix)]
-    admit::end_group(pid);
-    #[cfg(windows)]
-    let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
 /// This forge's own file, to start it again: admit's door, never `current_exe()` bare (test `forge_names_itself_only_by_admits_door`).
@@ -734,10 +671,9 @@ mod door_guard {
         let from = src.find("pub fn start(").ok_or("no start")?;
         let body = &src[from..from + src[from..].find("\n}\n").ok_or("start never ends")?];
         let doors = body.matches("admit::run(").count();
-        // The guard (`forge --guard`, Unix) is forge's own helper, not the build: its one spawn is allowed.
         let spawns = body.matches(".spawn()").count();
-        if doors != 2 || spawns != 1 {
-            return Err(format!("start: {doors} admit::run (2 wanted: Unix and Windows), {spawns} .spawn() (only the guard's)"));
+        if doors != 2 || spawns != 0 {
+            return Err(format!("start: {doors} admit::run (2 wanted: Unix and Windows), {spawns} .spawn() (none wanted)"));
         }
         Ok(())
     }

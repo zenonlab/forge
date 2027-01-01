@@ -12,7 +12,7 @@ use std::time::Duration;
 /// A GREEN build that leaves a program behind: forge ends it, and never through the `kill` program, whose reading of
 /// `-<group>` changes with the system (Ubuntu 24.04: `-1398999` is -1, every process of the machine; paid on
 /// 2026-12-23, a server ended twice). A `kill` of our own stands first on PATH and says whether it was called.
-/// Sabotage: `stop_tree` back on `Command::new("kill")`: called, and what was left behind lives on.
+/// Sabotage: the build's `TreeGuard` leaked (`mem::forget`): what was left behind lives on.
 #[test]
 fn a_green_build_ends_what_it_left_behind_without_the_kill_program() {
     let d = scratch("green-tree");

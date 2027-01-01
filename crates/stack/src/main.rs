@@ -316,6 +316,10 @@ fn missing_at(root: &Path) -> (Vec<String>, Vec<String>) {
     }
     if let Some(m) = root_manifest(&root) {
         missing.extend(stale_pins_at(&m));
+        let tracked = git(&root, &["ls-files", "--", "*Cargo.toml"]).unwrap_or_default();
+        let manifests: Vec<(String, String)> = tracked.lines().filter_map(|p| Some((p.to_string(), std::fs::read_to_string(root.join(p)).ok()?))).collect();
+        let own = m.strip_prefix(&root).unwrap_or(&m).to_string_lossy().replace('\\', "/");
+        missing.extend(stack_plan::pins_outside_root(&manifests, own.trim_start_matches("./")));
         let c = m.with_file_name(".cargo").join("config.toml");
         match stack_plan::warnings(std::fs::read_to_string(&c).ok().as_deref()) {
             stack_plan::Warnings::Denied => {}

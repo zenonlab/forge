@@ -54,7 +54,10 @@ fn a_running_build_gets_the_cores_a_finished_job_leaves() {
         .spawn()
         .unwrap();
     until("the holder started", || mark.exists());
-    let build = bare(&d).arg("build").env("LEND_DIR", &*d).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    // The machine's own cargo, which builds here; behind the wrapper it asks a forge whose machine file names this lock.
+    std::fs::write(d.join("machine.conf"), format!("lock {}\n", &*lock)).unwrap();
+    let machines = std::env::var_os("PATH").unwrap_or_default();
+    let build = bare(&d).env("PATH", machines).env("FORGE_MACHINE_CONF", d.join("machine.conf")).arg("build").env("LEND_DIR", &*d).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     let started = || ["a", "b"].iter().filter(|c| d.join(format!("started-{c}")).exists()).count();
     until("a first crate", || started() == 1);
     // DECLARED time: nothing signals « it did not happen ».

@@ -38,10 +38,14 @@ pub(crate) fn machine_file() -> Result<(String, Option<String>), String> {
 /// `forge --hold-lock`: takes the machine lock (waiting for it), prints `HELD <jobs>`, keeps it until its standard
 /// input closes, then releases it. For a build forge does not start itself: WSL's cargo wrapper
 /// (tools/wsl-cargo-lock.sh) runs it as a coprocess, so the lock dies with the wrapper, even killed.
-/// ⚠️ LOCK HANDED DOWN: when FORGE_LOCK_HELD names this lock, a forge up the tree holds it for this build;
+/// ⚠️ LOCK HANDED DOWN: when FORGE_LOCK_HELD names a place, a forge up the tree holds it for this build;
 /// waiting would DEADLOCK on our own parent. The claim is believed only while the lock is really held: a
 /// free lock means a stale claim, and it is taken as usual. Prints `HELD (by forge)` then.
 pub(crate) fn hold_lock() -> i32 {
+    // Asked FIRST: a build forge holds needs no setting of this machine any more.
+    if std::env::var(LOCK_HELD).is_ok_and(|claim| forge_os::place_is_held(&claim)) {
+        return hold_until_stdin_closes("HELD (by forge)", None);
+    }
     let (machine, absent) = match machine_file() {
         Ok(m) => m,
         Err(e) => {
@@ -60,27 +64,21 @@ pub(crate) fn hold_lock() -> i32 {
             return REFUSED;
         }
     };
-    // A claim is believed ONLY when it names a place of this lock that is really held (a forge parent).
-    let claimed = std::env::var(LOCK_HELD).is_ok_and(|v| v.strip_prefix(name.as_str()).and_then(|r| r.strip_prefix("-slot-")).is_some_and(|i| i.parse::<usize>().is_ok()) && matches!(forge_os::try_lock(&v), Ok(None)));
-    let place = if claimed {
-        None
-    } else {
-        // A cargo forge did not start: its need is unknown, so it runs ALONE (never beside another build).
-        match admission(&name, None, 0, Path::new("."), u32::MAX) {
-            Ok(a) => Some(a),
-            Err(e) => {
-                say(&e);
-                return forge_decide::door_exit(&e, forge_os::GAVE_UP);
-            }
+    // A cargo forge did not start: its need is unknown, so it runs ALONE (never beside another build).
+    match admission(&name, None, 0, Path::new("."), u32::MAX) {
+        Ok(a) => hold_until_stdin_closes(&format!("HELD {}", a.jobs), Some(a)),
+        Err(e) => {
+            say(&e);
+            forge_decide::door_exit(&e, forge_os::GAVE_UP)
         }
-    };
-    // `HELD <jobs>`: the jobs the ARBITER gives this cargo (the wrapper runs it with them, never a number fixed
-    // at install). `HELD (by forge)`: the forge up the tree already handed its CARGO_BUILD_JOBS down.
-    match &place {
-        Some(a) => println!("HELD {}", a.jobs),
-        None => println!("HELD (by forge)"),
     }
+}
+
+/// `HELD <jobs>`: the jobs the ARBITER gives this cargo (the wrapper runs it with them, never a number fixed
+/// at install). `HELD (by forge)`: the forge up the tree already handed its CARGO_BUILD_JOBS down.
+fn hold_until_stdin_closes(answer: &str, place: Option<Admitted>) -> i32 {
     use std::io::{Read, Write};
+    println!("{answer}");
     let _ = std::io::stdout().flush();
     let _ = std::io::stdin().read_to_end(&mut Vec::new());
     drop(place);

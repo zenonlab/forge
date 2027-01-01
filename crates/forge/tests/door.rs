@@ -664,6 +664,9 @@ fn hold_lock_holds_until_stdin_closes_and_believes_a_claim_only_while_held() {
     let mut child = hold(&d, Some(&place), std::process::Stdio::null());
     assert_eq!(first_line(&mut child), "HELD (by forge)");
     assert_eq!(child.wait().unwrap().code(), Some(0));
+    // The same claim with no machine file: the place answers for itself, no setting is asked for.
+    let o = bare(&d).arg("--hold-lock").env("FORGE_LOCK_HELD", &place).stdin(std::process::Stdio::null()).output().unwrap();
+    assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).trim()), (Some(0), "HELD (by forge)"), "{}", self::said(&o));
     drop(holder.stdin.take());
     assert_eq!(holder.wait().unwrap().code(), Some(0));
     assert!(forge_os::running(&lock, None).is_empty(), "stdin closed: the place must be released");

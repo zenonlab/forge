@@ -238,8 +238,7 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
         if !adm.alone || adm.jobs < u32::try_from(forge_os::places()).unwrap_or(u32::MAX) {
             say(&format!("{} job(s), beside {} build(s)", adm.jobs, forge_os::building(forge_os::running(&s.lock, Some(adm.place.index))).len()));
         }
-        // ⚠️ The build's tree dies with forge, however forge dies (forge_os::TreeGuard): `guard` is released on
-        // every path where forge itself ends the build, NEVER dropped silently.
+        // ⚠️ The build's tree dies with forge, however forge dies (forge_os::TreeGuard).
         // What the build will write to a RAM-disk target is memory too (the disk driver's): held beside.
         // A runner that reported its own RAM disk builds THERE: no phantom floor beside it (forge_decide::beside_mb).
         let in_ceiling_disk = forge_os::read_need(&s.name).is_some_and(|n| n.inside_mb > 0) || forge_os::read_disk_free(&s.name).is_some();
@@ -362,7 +361,6 @@ fn build(conf: &Path, s: &Settings, cargo_args: &[String]) -> i32 {
             guard.stop();
             let until = Instant::now() + Duration::from_secs(5);
             while let Ok(None) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {}
-            guard.release();
             say(m);
             journal(s, m);
         };
@@ -648,10 +646,6 @@ fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() == 1 && args[0] == "--hold-lock" {
         std::process::exit(hold_lock());
-    }
-    // Started by forge itself next to each build on Unix (forge_os::start), never by hand.
-    if args.len() == 1 && args[0] == "--guard" {
-        std::process::exit(forge_os::guard_main());
     }
     // Machine-wide, outside any project: never reads a forge.conf.
     if args.len() == 1 && args[0] == "--evict-idle" {

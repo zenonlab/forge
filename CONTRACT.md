@@ -138,8 +138,8 @@ changing its clause in the same commit.
 - F13. `forge --hold-lock` reads only the machine file's `lock` (`FORGE_LOCK` wins), is admitted by the
   arbiter as a never-measured build (alone; the kernel wakes it, no polling), prints `HELD <jobs>` (the
   arbiter's jobs, applied by the cargo wrapper), holds its
-  place until stdin closes. A `FORGE_LOCK_HELD` naming a place of this lock is believed only while that
-  place is held (`HELD (by forge)`); a stale one takes a place.
+  place until stdin closes. A `FORGE_LOCK_HELD` naming a place is believed only while that place is held, asked
+  of the kernel before any setting is read (`HELD (by forge)`, no machine file needed); a stale one takes a place.
   On Unix the lock file is opened for reading when it exists, so every user shares it. Tests:
   `door::hold_lock_holds_until_stdin_closes_and_believes_a_claim_only_while_held`,
   `forge-config::the_machine_lock_is_read_alone_and_the_environment_wins`; the cargo wrapper on native
@@ -229,7 +229,8 @@ changing its clause in the same commit.
 - F21. A git pin moves by one command (2026-12-20). `stack bump <crate>` reads the published HEAD of the pin's url,
   rewrites that one `rev` (`stack_plan::manifest_with_rev`), runs `cargo update -p <crate>` and checks the lock
   builds that commit (`lock_builds`); any failure puts the manifest back. A pin moved by hand stays refused by
-  `stack check` (stale pin). Test: `a_pin_moves_to_the_published_commit_and_only_its_line_changes`.
+  `stack check` (stale pin), and so is a pin written in any manifest but the root's: nobody would move it.
+  Tests: `a_pin_moves_to_the_published_commit_and_only_its_line_changes`, `a_commit_is_pinned_in_the_root_manifest_only`.
 - F22. A hook carries its execute bit in git (2026-12-22). Git on Linux and macOS ignores a hook recorded `100644`:
   the checks before a commit vanish there without a word, and Windows never shows it. `stack check` names each one
   (`stack_plan::hooks_not_executable`, read from `git ls-files -s`, never from the disk); `stack install` records the
@@ -295,10 +296,11 @@ changing its clause in the same commit.
   contributor without `stack` still commits there; everywhere else no `stack` on PATH is a refusal. `stack check` takes
   either form. Tests: `the_stack_line_never_sits_below_an_exec`,
   `a_public_repository_pushed_by_its_owner_never_names_the_publisher`.
-- F30. A build's tree is ended by the kernel's own call, never by the `kill` program (2026-12-23). The guard of a build
-  that ended green ends its process group, so that nothing the build started outlives it; it did so with
+- F30. A build's tree is ended by the kernel's own call, never by the `kill` program (2026-12-23). A build
+  that ended green ends its process group, so that nothing the build started outlives it; forge's own guard did so with
   `kill -KILL -<group>`, which the `kill` of Ubuntu 24.04 (procps 4.0.4) reads as `-1`: as root, every process of the
-  machine. One door, `admit::end_group` / `admit::end_one`, whose target is never 0, 1, -1 nor a number too big for a
+  machine. Since 2027-01-01 the memory door alone ends a job's tree (its keeper, `kill 0` of a shell
+  that has no number to read wrong); any other group: `admit::end_group` / `admit::end_one`, whose target is never 0, 1, -1 nor a number too big for a
   pid. Tests: `a_green_build_ends_what_it_left_behind_without_the_kill_program` (the real binary with another `kill`
   first on PATH; the CI plays it again as root on Ubuntu); shared gate `group-kill` (assay C21).
 - F31. One command carries a published project through every project that pins it (2026-12-23; the by-hand chain published

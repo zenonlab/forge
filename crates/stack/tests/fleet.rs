@@ -26,6 +26,28 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(ok, "git {args:?} failed in {}", dir.display());
 }
 
+/// The PATH of this test with ONE program missing and its neighbours kept: a system that installs every program in one
+/// folder (Arch: `/usr/bin`) would lose git with the judge if the folder itself were dropped.
+fn path_without(program: &Path, top: &Path) -> Vec<PathBuf> {
+    let held = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect::<Vec<_>>();
+    held.into_iter().enumerate().filter_map(|(i, d)| if d.join(program).is_file() { neighbours(&d, program, &top.join(format!("rest-{i}"))) } else { Some(d) }).collect()
+}
+
+#[cfg(unix)]
+fn neighbours(dir: &Path, program: &Path, rest: &Path) -> Option<PathBuf> {
+    std::fs::create_dir_all(rest).unwrap();
+    for e in std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.file_name() != program.as_os_str()) {
+        std::os::unix::fs::symlink(e.path(), rest.join(e.file_name())).unwrap();
+    }
+    Some(rest.to_path_buf())
+}
+
+/// Windows gives each program its own folder, and a link there asks for a right: the folder goes.
+#[cfg(not(unix))]
+fn neighbours(_: &Path, _: &Path, _: &Path) -> Option<PathBuf> {
+    None
+}
+
 #[test]
 fn a_rust_repository_without_its_stack_turns_the_fleet_red() {
     let fleet = scratch("red");
@@ -158,7 +180,7 @@ fn a_flaw_is_red_kept_for_the_fleet_and_a_missing_judge_too() {
     std::fs::create_dir_all(&bin).unwrap();
     let judge = bin.join(format!("cargo-deny{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(env!("CARGO_BIN_EXE_stack"), &judge).unwrap();
-    let mine = std::env::split_paths(&std::env::var_os("PATH").unwrap()).filter(|d| !d.join(judge.file_name().unwrap()).is_file()).collect::<Vec<_>>();
+    let mine = path_without(Path::new(judge.file_name().unwrap()), &top);
     let run = |with: bool, args: &[&str]| {
         let mut dirs = mine.clone();
         if with {

@@ -12,6 +12,13 @@ pub fn place_name(lock: &str, i: usize) -> String {
     format!("{lock}-slot-{i}")
 }
 
+/// Does `claim` (`FORGE_LOCK_HELD`) name a place some live forge really holds? The KERNEL answers, whatever lock the
+/// place belongs to: a project that carries its own settings has its own lock, or no machine file at all (2027-01-01:
+/// its cargo, behind the wrapper, was refused by the very build that held the place).
+pub fn place_is_held(claim: &str) -> bool {
+    claim.rsplit_once("-slot-").is_some_and(|(_, i)| i.parse::<usize>().is_ok()) && matches!(try_lock(claim), Ok(None))
+}
+
 /// A name made safe for a machine-wide file: ASCII letters, digits and `-` kept, anything else `_` (a path
 /// separator or a space in a project name never escapes the shared folder). The ONE sanitizer of forge-os.
 pub(crate) fn file_stem(name: &str) -> String {
@@ -249,6 +256,24 @@ mod tests {
         fn drop(&mut self) {
             super::forget_notes(&self.0);
         }
+    }
+
+    /// Sabotages: a free place believed (an extra build let through); a held name that is no place believed.
+    #[test]
+    fn a_claim_is_believed_only_while_the_place_it_names_is_held() {
+        let notes = Notes(format!("forge-test-claim-{}", std::process::id()));
+        // Asked from another thread: a Windows mutex opens again for the thread that holds it.
+        let believed = |claim: String| std::thread::spawn(move || super::place_is_held(&claim)).join().unwrap();
+        let place = super::take_place(&notes.0, 0, 0, 1).unwrap().expect("a free place");
+        let claim = super::place_name(&notes.0, place.index);
+        assert!(believed(claim.clone()), "its holder lives");
+        drop(place);
+        // Bounded: a program a neighbour test starts holds a copy of the lock until its `exec`.
+        let freed = (0..250).any(|_| !believed(claim.clone()) || { std::thread::sleep(Duration::from_millis(20)); false });
+        assert!(freed, "a free place is a stale claim");
+        let held = super::try_lock(&notes.0).unwrap().expect("a free lock");
+        assert!(!believed(notes.0.clone()), "a held lock that is no place");
+        drop(held);
     }
 
     #[test]

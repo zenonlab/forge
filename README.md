@@ -74,9 +74,9 @@ A runner that sees what forge cannot (a WSL rustc, a tmpfs target) writes `proce
 counted inside its own ceiling that is reserved once per build, never per job. `rebuilt-units <N>` says how many units
 its cargo recompiled: 0 lets the next build with nothing to do ask what it really takes (CONTRACT F23).
 
-A build dies with forge, however forge dies (Ctrl-C, `timeout`, `kill -9`): on Unix a guard (`forge --guard`,
-started by forge, never by hand) leads the build's process group and kills it when its pipe from forge
-closes; on Windows forge sits in a job object the kernel closes with it. No orphan build keeps running.
+A build dies with forge, however forge dies (Ctrl-C, `timeout`, `kill -9`): the memory door
+(admit) ends a job with the program that asked for it, and on Windows forge also sits in a job object the kernel
+closes with it. No orphan build keeps running.
 
 ## A plain `cargo` under the same lock (Linux, WSL)
 `sudo sh tools/cargo-lock.sh` wraps the distribution's `/usr/bin/cargo`: every cargo (an agent, an editor, a
