@@ -140,3 +140,13 @@ fn a_second_release_of_a_project_is_refused_while_the_first_is_at_work() {
     assert!(!untouched.contains(&format!("#{new}")), "the first one's project is left alone");
     assert!(moved.contains(&format!("#{new}")), "{}", String::from_utf8_lossy(&after.stderr));
 }
+
+/// Every question to `gh` carries the publication's own token: one that leaned on a login of the machine refused to
+/// publish from a new computer that held the right token (2027-01-01).
+#[test]
+fn the_public_ci_is_read_with_the_publications_own_token() {
+    let sources = [include_str!("../src/main.rs"), include_str!("../src/release.rs")];
+    let asked: Vec<&str> = sources.iter().flat_map(|s| s.lines()).filter(|l| l.contains("command(\"gh\")")).collect();
+    assert_eq!(asked.len(), 1, "gh is called from one place only: {asked:?}");
+    assert!(asked[0].contains(".env(\"GH_TOKEN\", token)"), "{}", asked[0]);
+}

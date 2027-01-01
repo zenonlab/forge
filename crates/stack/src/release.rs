@@ -24,8 +24,7 @@ fn shown(root: &Path, program: &str, args: &[&str]) -> Option<i32> {
 }
 
 fn read(root: &Path, program: &str, args: &[&str]) -> Option<String> {
-    let o = command(program).args(args).current_dir(root).stdin(Stdio::null()).stderr(Stdio::inherit()).output().ok()?;
-    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    answer(command(program).args(args).current_dir(root).stderr(Stdio::inherit()))
 }
 
 fn publish_url(root: &Path) -> Option<String> {

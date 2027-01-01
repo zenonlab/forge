@@ -47,9 +47,14 @@ fn command(program: &str) -> Command {
     c
 }
 
-fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let o = command("git").args(args).current_dir(root).stdin(Stdio::null()).output().ok()?;
+/// What a program that SUCCEEDED answered, trimmed; `None` = not started, or failed.
+fn answer(c: &mut Command) -> Option<String> {
+    let o = c.stdin(Stdio::null()).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+fn git(root: &Path, args: &[&str]) -> Option<String> {
+    answer(command("git").args(args).current_dir(root))
 }
 
 fn repo_root() -> Result<PathBuf, String> {
@@ -531,6 +536,12 @@ fn proof_gap(root: &Path) -> Option<String> {
     }
 }
 
+/// What `gh` answers about the public CI, read with the PUBLICATION's own token: a machine where nobody logged `gh` in
+/// publishes like any other (2027-01-01: refused on a new Linux machine that held the right token).
+fn read_ci(token: &str, args: &[&str]) -> Option<String> {
+    answer(command("gh").args(args).env("GH_TOKEN", token).stderr(Stdio::inherit()))
+}
+
 /// `publish` for a repository and a message already read (`release` calls it for each project it carries).
 fn publish_at(root: &Path, msg: &str) -> Result<(), String> {
     let root = root.to_path_buf();
@@ -577,21 +588,13 @@ fn publish_at(root: &Path, msg: &str) -> Result<(), String> {
         return Err(r);
     }
     // The public main's CI is READ before publishing on top of it (2026-12-17: admit's CI red for 4 publications,
-    // seen by no one). Asked to GitHub through `gh` (the operator's read access); unreadable = refused, named.
+    // seen by no one). Asked to GitHub through `gh` with the publication's own token; unreadable = refused, named.
     let slug = url.trim_end_matches(".git").trim_end_matches('/').rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
-    let runs = command("gh")
-        .args(["run", "list", "-R", &slug, "-b", "main", "-L", "1", "--json", "conclusion,status,displayTitle,databaseId"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::inherit())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+    let runs = read_ci(&token, &["run", "list", "-R", &slug, "-b", "main", "-L", "1", "--json", "conclusion,status,displayTitle,databaseId"])
         .ok_or_else(|| format!("REFUSED: the CI of {slug} is unreadable (`gh run list` failed): a publication never lands on an unread CI"))?;
     if let Some(r) = stack_plan::ci_refusal(&runs, msg) {
         let id = stack_plan::run_id(&runs).unwrap_or_default();
-        let jobs = command("gh").args(["run", "view", &id, "-R", &slug, "--json", "jobs", "-q", stack_plan::RED_JOBS]).stdin(Stdio::null()).stderr(Stdio::inherit()).output();
-        let jobs = jobs.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let jobs = read_ci(&token, &["run", "view", &id, "-R", &slug, "--json", "jobs", "-q", stack_plan::RED_JOBS]).unwrap_or_default();
         match stack_plan::never_taken(&jobs) {
             Some(names) => say(&format!("the last public CI is not a red: no machine ever took {names} (0 step played)")),
             None => return Err(r),
